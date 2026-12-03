@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/state"
 	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/storage"
@@ -29,10 +30,13 @@ func (n *Node) AppendEntries(ctx context.Context, r AppendEntriesRequest) (Appen
 		return resp(false, err)
 	}
 	n.resetElectionLocked()
+	isHeartbeat := len(r.Entries) == 0
 	if n.c.Joining && n.snapshot == nil {
+		n.emitLocked("replication", "append_entries_rejected", r.LeaderID, "", 0, nil, map[string]any{"reason": "joining_needs_snapshot", "entry_count": len(r.Entries)})
 		return resp(false, nil)
 	}
 	if r.PrevLogIndex < n.baseLocked() || r.PrevLogIndex > n.lastLocked() || n.entryLocked(r.PrevLogIndex).Term != r.PrevLogTerm {
+		n.emitLocked("replication", "append_entries_rejected", r.LeaderID, "", 0, nil, map[string]any{"reason": "log_mismatch", "prev_log_index": r.PrevLogIndex, "prev_log_term": r.PrevLogTerm, "entry_count": len(r.Entries)})
 		return resp(false, nil)
 	}
 	prev := r.PrevLogTerm
@@ -58,6 +62,11 @@ func (n *Node) AppendEntries(ctx context.Context, r AppendEntriesRequest) (Appen
 			}
 			break
 		}
+	}
+	if isHeartbeat {
+		n.emitLocked("replication", "heartbeat_received", r.LeaderID, "", 0, nil, map[string]any{"prev_log_index": r.PrevLogIndex, "leader_commit": r.LeaderCommit})
+	} else {
+		n.emitLocked("replication", "append_entries_received", r.LeaderID, "", 0, nil, map[string]any{"prev_log_index": r.PrevLogIndex, "entry_count": len(r.Entries), "leader_commit": r.LeaderCommit})
 	}
 	// Only this request's matched prefix is known to agree with the leader.
 	bound := r.PrevLogIndex + uint64(len(r.Entries))
@@ -108,14 +117,41 @@ func (n *Node) replicate(ctx context.Context) {
 				end++
 			}
 			r := AppendEntriesRequest{Term: n.hard.Term, LeaderID: n.c.ID, PrevLogIndex: prev.Index, PrevLogTerm: prev.Term, Entries: copyEntries(n.log[next-n.baseLocked() : end-n.baseLocked()]), LeaderCommit: n.commit}
+			isHeartbeat := len(r.Entries) == 0
+			var batchReqID string
+			for idx := next; idx < end; idx++ {
+				if id := n.requestIDs[idx]; id != "" {
+					batchReqID = id
+				}
+			}
+			n.appendEntriesSent++
+			if isHeartbeat {
+				n.heartbeatsSent++
+				n.emitLocked("rpc", "heartbeat_sent", p.ID, "", 0, nil, map[string]any{"prev_log_index": r.PrevLogIndex, "leader_commit": r.LeaderCommit})
+			} else {
+				n.emitLocked("rpc", "append_entries_sent", p.ID, batchReqID, 0, nil, map[string]any{"prev_log_index": r.PrevLogIndex, "entry_count": len(r.Entries), "leader_commit": r.LeaderCommit})
+			}
 			n.mu.Unlock()
 			rpc, cancel := n.rpcContext(ctx)
 			defer cancel()
+			start := time.Now()
 			resp, err := n.c.Transport.SendAppendEntries(rpc, p, r)
+			dur := time.Since(start)
 			n.mu.Lock()
 			defer n.mu.Unlock()
 			n.inflight[p.ID] = false
-			if err != nil || n.err != nil {
+			if err != nil {
+				n.appendEntriesFailed++
+				n.emitLocked("error", "rpc_error", p.ID, batchReqID, dur, err, map[string]any{"rpc": "AppendEntries", "heartbeat": isHeartbeat, "entry_count": len(r.Entries)})
+				return
+			}
+			matched := r.PrevLogIndex + uint64(len(r.Entries))
+			if isHeartbeat {
+				n.emitLocked("replication", "heartbeat_response", p.ID, "", dur, nil, map[string]any{"success": resp.Success, "response_term": resp.Term})
+			} else {
+				n.emitLocked("replication", "append_entries_response", p.ID, batchReqID, dur, nil, map[string]any{"success": resp.Success, "response_term": resp.Term, "matched_index": matched, "entry_count": len(r.Entries)})
+			}
+			if n.err != nil {
 				return
 			}
 			if resp.Term > n.hard.Term {
@@ -126,7 +162,6 @@ func (n *Node) replicate(ctx context.Context) {
 				return
 			}
 			if resp.Success {
-				matched := r.PrevLogIndex + uint64(len(r.Entries))
 				if matched > n.match[p.ID] {
 					n.match[p.ID] = matched
 					n.next[p.ID] = matched + 1
@@ -158,16 +193,26 @@ func (n *Node) applyLocked() error {
 		e := n.entryLocked(n.applied + 1)
 		var data []byte
 		var err error
+		applyStart := time.Now()
 		if e.Kind == storage.EntryCommand {
 			data, err = n.c.StateMachine.Apply(append([]byte(nil), e.Data...))
 		} else if e.Kind == storage.EntryConfiguration {
 			n.appliedMembers, err = reduceMembership(n.appliedMembers, e.Data)
 			checkpoint = true
 		}
+		applyDur := time.Since(applyStart)
 		if err != nil && !errors.Is(err, state.ErrInvalidCommand) {
+			n.emitLocked("error", "apply_error", "", n.requestIDs[e.Index], applyDur, err, map[string]any{"index": e.Index})
 			return n.haltLocked(fmt.Errorf("raft apply: %w", err))
 		}
 		n.applied = e.Index
+		reqID := n.requestIDs[e.Index]
+		delete(n.requestIDs, e.Index)
+		delete(n.proposalAt, e.Index)
+		n.emitLocked("apply", "entry_applied", "", reqID, applyDur, err, map[string]any{"index": e.Index, "entry_term": e.Term, "kind": entryKindString(e.Kind)})
+		if e.Kind == storage.EntryConfiguration {
+			n.emitLocked("membership", "membership_applied", "", reqID, 0, nil, map[string]any{"index": e.Index, "membership_pending": n.configIndex > n.applied || len(n.members.Outgoing) > 0, "peers_count": len(n.members.Current)})
+		}
 		if ch, ok := n.pending[e.Index]; ok {
 			ch <- proposalResult{data: append([]byte(nil), data...), err: err}
 			delete(n.pending, e.Index)
@@ -201,7 +246,9 @@ func (n *Node) applyLocked() error {
 }
 
 func (n *Node) Propose(ctx context.Context, data []byte) ([]byte, error) {
+	reqID := RequestIDFromContext(ctx)
 	if len(data) > MaxCommandBytes {
+		n.emitSnapshot(Event{Category: "error", Type: "proposal_rejected", RequestID: reqID, Error: ErrProposalTooLarge.Error()})
 		return nil, ErrProposalTooLarge
 	}
 	if err := ctx.Err(); err != nil {
@@ -210,14 +257,17 @@ func (n *Node) Propose(ctx context.Context, data []byte) ([]byte, error) {
 	n.mu.Lock()
 	if n.err != nil {
 		err := n.err
+		n.emitLocked("error", "proposal_rejected", "", reqID, 0, err, nil)
 		n.mu.Unlock()
 		return nil, err
 	}
 	if n.role != Leader {
+		n.emitLocked("error", "proposal_rejected", "", reqID, 0, ErrNotLeader, nil)
 		n.mu.Unlock()
 		return nil, ErrNotLeader
 	}
 	if err := n.admitLocked(len(data)); err != nil {
+		n.emitLocked("error", "proposal_rejected", "", reqID, 0, err, nil)
 		n.mu.Unlock()
 		return nil, err
 	}
@@ -228,8 +278,13 @@ func (n *Node) Propose(ctx context.Context, data []byte) ([]byte, error) {
 	}
 	ch := make(chan proposalResult, 1)
 	n.pending[index] = ch
+	n.proposalAt[index] = time.Now()
+	if reqID != "" {
+		n.requestIDs[index] = reqID
+	}
 	n.accepted++
 	n.match[n.c.ID] = index
+	n.emitLocked("lifecycle", "proposal_accepted", "", reqID, 0, nil, map[string]any{"log_index": index, "size_bytes": len(data)})
 	n.advanceLocked()
 	n.mu.Unlock()
 	// Replication is bounded by the caller and node lifetime. A slow minority
@@ -248,6 +303,7 @@ func (n *Node) Propose(ctx context.Context, data []byte) ([]byte, error) {
 	case <-ctx.Done():
 		n.mu.Lock()
 		n.timedOut++
+		n.emitLocked("error", "proposal_timed_out", "", reqID, 0, ctx.Err(), map[string]any{"log_index": index})
 		n.mu.Unlock()
 		return nil, ctx.Err()
 	}

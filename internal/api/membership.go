@@ -48,7 +48,9 @@ func membershipHandler(node raft.RaftNode, operation string) http.HandlerFunc {
 			}
 			id = body.ID
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		reqID := resolveRequestID(r.Header.Get("X-Request-ID"))
+		w.Header().Set("X-Request-ID", reqID)
+		ctx, cancel := context.WithTimeout(raft.WithRequestID(r.Context(), reqID), 5*time.Second)
 		defer cancel()
 		err := m.ChangeMembership(ctx, operation, id, peer)
 		if err != nil {

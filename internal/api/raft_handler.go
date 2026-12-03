@@ -16,16 +16,33 @@ import (
 // NewRaftHandler serves KV operations through consensus, including GET. Reads
 // therefore require a leader and quorum; there is no stale local-read fallback.
 // Membership operations use serialized durable configuration entries.
-func NewRaftHandler(node raft.RaftNode) http.Handler {
+func NewRaftHandler(node raft.RaftNode, tracers ...RequestTracer) http.Handler {
+	var tracer RequestTracer
+	if len(tracers) > 0 {
+		tracer = tracers[0]
+	}
 	mux := http.NewServeMux()
 	operate := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		command := state.Command{Op: state.OpType(r.Method), Key: r.PathValue("key")}
+		reqID := resolveRequestID(r.Header.Get("X-Request-ID"))
+		w.Header().Set("X-Request-ID", reqID)
+		key := r.PathValue("key")
+		if tracer != nil {
+			tracer.BeginRequest(reqID, r.Method, key, time.Now().UTC())
+		}
+		finish := func(status int, redirect, errMsg string) {
+			if tracer != nil {
+				tracer.EndRequest(reqID, status, redirect, errMsg, time.Now().UTC())
+			}
+		}
+		command := state.Command{Op: state.OpType(r.Method), Key: key}
 		if r.Method == http.MethodPut {
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 			var body PutRequest
 			if !decode(r, &body) || body.Value == nil {
-				respondError(w, 400, "expected one JSON object with string value, at most 1 MiB")
+				msg := "expected one JSON object with string value, at most 1 MiB"
+				respondError(w, 400, msg)
+				finish(400, "", msg)
 				return
 			}
 			command.Value = *body.Value
@@ -33,9 +50,13 @@ func NewRaftHandler(node raft.RaftNode) http.Handler {
 		data, err := state.EncodeCommand(command)
 		if err != nil {
 			respondError(w, 400, err.Error())
+			finish(400, "", err.Error())
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		if tracer != nil {
+			tracer.MarkEncoded(reqID, time.Now().UTC())
+		}
+		ctx, cancel := context.WithTimeout(raft.WithRequestID(r.Context(), reqID), 5*time.Second)
 		defer cancel()
 		result, err := node.Propose(ctx, data)
 		if err != nil {
@@ -43,6 +64,7 @@ func NewRaftHandler(node raft.RaftNode) http.Handler {
 			case errors.Is(err, raft.ErrBusy):
 				w.Header().Set("Retry-After", "1")
 				respondError(w, 429, err.Error())
+				finish(429, "", err.Error())
 			case errors.Is(err, raft.ErrNotLeader):
 				address := node.Status().LeaderHTTPAddress
 				if address != "" {
@@ -56,32 +78,47 @@ func NewRaftHandler(node raft.RaftNode) http.Handler {
 							location += "?" + r.URL.RawQuery
 						}
 						w.Header().Set("Location", location)
-						respondError(w, http.StatusTemporaryRedirect, "retry at leader; an earlier proposal may have committed")
+						msg := "retry at leader; an earlier proposal may have committed"
+						respondError(w, http.StatusTemporaryRedirect, msg)
+						finish(http.StatusTemporaryRedirect, location, msg)
 						return
 					}
 				}
-				respondError(w, 503, "leader unavailable; proposal outcome may be unknown")
+				msg := "leader unavailable; proposal outcome may be unknown"
+				respondError(w, 503, msg)
+				finish(503, "", msg)
 			case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-				respondError(w, 504, "proposal wait ended; outcome may be unknown")
+				msg := "proposal wait ended; outcome may be unknown"
+				respondError(w, 504, msg)
+				finish(504, "", msg)
 			case errors.Is(err, state.ErrInvalidCommand):
 				respondError(w, 400, err.Error())
+				finish(400, "", err.Error())
 			case errors.Is(err, raft.ErrProposalTooLarge):
 				respondError(w, http.StatusRequestEntityTooLarge, err.Error())
+				finish(http.StatusRequestEntityTooLarge, "", err.Error())
 			default:
-				respondError(w, 503, "node unavailable; proposal outcome may be unknown")
+				msg := "node unavailable; proposal outcome may be unknown"
+				respondError(w, 503, msg)
+				finish(503, "", msg)
 			}
 			return
 		}
 		var decoded state.Result
 		if err := json.Unmarshal(result, &decoded); err != nil {
-			respondError(w, 500, "invalid state-machine result")
+			msg := "invalid state-machine result"
+			respondError(w, 500, msg)
+			finish(500, "", msg)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		statusCode := http.StatusOK
 		if command.Op == state.OpGet && !decoded.Found {
-			w.WriteHeader(http.StatusNotFound)
+			statusCode = http.StatusNotFound
+			w.WriteHeader(statusCode)
 		}
 		_, _ = w.Write(result)
+		finish(statusCode, "", "")
 	}
 	mux.HandleFunc("PUT /kv/{key}", operate)
 	mux.HandleFunc("GET /kv/{key}", operate)

@@ -11,10 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/raft"
@@ -25,7 +25,11 @@ import (
 type LocalNodes struct {
 	mu              sync.Mutex
 	exe, root, seed string
+	configured      map[string]raft.Peer
+	configuredRoot  string
+	seedIDs         map[string]bool
 	lock            *os.File
+	guard           *childGuard
 	records         []localRecord
 	children        map[string]*localChild
 }
@@ -39,6 +43,11 @@ type localChild struct {
 }
 
 func OpenLocalNodes(exe, seed, root string) (*LocalNodes, error) {
+	return OpenSupervisedNodes(exe, seed, root, "", nil)
+}
+
+// OpenSupervisedNodes also starts explicitly configured loopback nodes using their existing data directories.
+func OpenSupervisedNodes(exe, seed, root, configuredRoot string, peers []raft.Peer) (*LocalNodes, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -50,11 +59,14 @@ func OpenLocalNodes(exe, seed, root string) (*LocalNodes, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err = lockLocalFile(f); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("local node directory already in use: %w", err)
 	}
-	m := &LocalNodes{exe: exe, root: root, seed: filepath.Join(root, "seed.json"), lock: f, children: map[string]*localChild{}}
+	m := &LocalNodes{exe: exe, root: root, seed: filepath.Join(root, "seed.json"), lock: f, guard: newChildGuard(), children: map[string]*localChild{}}
+	m.configuredRoot = configuredRoot
+	m.configured = map[string]raft.Peer{}
+	m.seedIDs = map[string]bool{}
 	ok := false
 	defer func() {
 		if !ok {
@@ -64,6 +76,21 @@ func OpenLocalNodes(exe, seed, root string) (*LocalNodes, error) {
 	data, err := os.ReadFile(seed)
 	if err != nil {
 		return nil, err
+	}
+	if len(peers) > 0 {
+		var bootstrap struct{ Peers []raft.Peer }
+		if err = json.Unmarshal(data, &bootstrap); err != nil {
+			return nil, err
+		}
+		for _, p := range bootstrap.Peers {
+			m.seedIDs[p.ID] = true
+		}
+		for _, p := range peers {
+			if configuredRoot == "" || !filepath.IsLocal(p.ID) || filepath.Base(p.ID) != p.ID || strings.ContainsAny(p.ID, "/\\:") || p.ID == "." || strings.HasPrefix(p.ID, "local-") {
+				return nil, fmt.Errorf("invalid configured process ID %q", p.ID)
+			}
+			m.configured[p.ID] = p
+		}
 	}
 	old, err := os.ReadFile(m.seed)
 	if os.IsNotExist(err) {
@@ -81,13 +108,27 @@ func OpenLocalNodes(exe, seed, root string) (*LocalNodes, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	existing := map[string]bool{}
+	for _, r := range m.records {
+		existing[r.Peer.ID] = true
+	}
+	added := false
+	for _, p := range peers {
+		if !existing[p.ID] {
+			m.records = append(m.records, localRecord{Peer: p, Enabled: true})
+			added = true
+		}
+	}
 	seen := map[string]bool{}
 	for _, r := range m.records {
 		id := strings.TrimPrefix(r.Peer.ID, "local-")
-		if b, e := hex.DecodeString(id); e != nil || len(b) != 8 || r.Peer.ID != "local-"+id || seen[id] {
+		configured, isConfigured := m.configured[r.Peer.ID]
+		b, e := hex.DecodeString(id)
+		validLocal := e == nil && len(b) == 8 && r.Peer.ID == "local-"+id
+		if seen[r.Peer.ID] || (!validLocal && (!isConfigured || configured != r.Peer)) {
 			return nil, fmt.Errorf("invalid managed node identity")
 		}
-		seen[id] = true
+		seen[r.Peer.ID] = true
 		for _, address := range []string{strings.TrimPrefix(r.Peer.HTTPAddress, "http://"), r.Peer.GRPCAddress} {
 			host, port, e := net.SplitHostPort(address)
 			n, pe := strconv.Atoi(port)
@@ -95,6 +136,13 @@ func OpenLocalNodes(exe, seed, root string) (*LocalNodes, error) {
 				return nil, fmt.Errorf("invalid managed loopback endpoint")
 			}
 		}
+	}
+	if added {
+		if err = m.saveLocked(); err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range m.records {
 		if r.Enabled {
 			if err = m.startLocked(r.Peer); err != nil {
 				return nil, err
@@ -127,6 +175,9 @@ func (m *LocalNodes) saveLocked() error {
 	if err = os.Rename(filepath.Join(m.root, "nodes.tmp"), filepath.Join(m.root, "nodes.json")); err != nil {
 		return err
 	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	dir, err := os.Open(m.root)
 	if err != nil {
 		return err
@@ -151,17 +202,29 @@ func (m *LocalNodes) startLocked(p raft.Peer) error {
 			return fmt.Errorf("node already running")
 		}
 	}
-	log, err := os.OpenFile(filepath.Join(m.root, p.ID+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	dir := m.root
+	if _, ok := m.configured[p.ID]; ok {
+		dir = m.configuredRoot
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+	}
+	log, err := os.OpenFile(filepath.Join(dir, p.ID+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
 	defer log.Close()
-	cmd := exec.Command(m.exe, "--join", "--node-id", p.ID, "--cluster-config", m.seed, "--data-dir", filepath.Join(m.root, p.ID), "--http-addr", strings.TrimPrefix(p.HTTPAddress, "http://"), "--grpc-addr", p.GRPCAddress)
+	args := []string{"--node-id", p.ID, "--cluster-config", m.seed, "--data-dir", filepath.Join(dir, p.ID), "--http-addr", strings.TrimPrefix(p.HTTPAddress, "http://"), "--grpc-addr", p.GRPCAddress}
+	if !m.seedIDs[p.ID] {
+		args = append(args, "--join")
+	}
+	cmd := exec.Command(m.exe, args...)
 	cmd.Stdout = log
 	cmd.Stderr = log
 	if err = cmd.Start(); err != nil {
 		return err
 	}
+	m.guard.Attach(cmd)
 	c := &localChild{cmd: cmd, done: make(chan struct{})}
 	m.children[p.ID] = c
 	go func() { _ = cmd.Wait(); close(c.done) }()
@@ -273,6 +336,10 @@ func (m *LocalNodes) Close() {
 		}
 		_ = c.cmd.Process.Kill()
 		<-c.done
+	}
+	if m.guard != nil {
+		m.guard.Close()
+		m.guard = nil
 	}
 	if m.lock != nil {
 		_ = m.lock.Close()

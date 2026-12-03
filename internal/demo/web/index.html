@@ -2,10 +2,17 @@
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RaftKV · Prototype workspace</title>
-  <meta name="description" content="Explore the standalone Go key-value engine, snapshots, and implementation progress of RaftKV.">
+  <title>RaftKV · Distributed Systems Showcase</title>
+  <meta name="description" content="Explore the Dynamic Raft KV consensus cluster, live SSE observability, request tracing, log/WAL inspection, fault lab, and verification suite.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23101824'/%3E%3Cpath d='M8 8h7v7H8zm9 0h7v7h-7zM8 17h7v7H8zm9 0h7v7h-7z' fill='%2359d8a0'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css"><link rel="stylesheet" href="cluster.css"><script src="app.js" defer></script><script src="cluster-model.js" defer></script><script src="cluster.js" defer></script><script src="demonstrations.js" defer></script>
+  <link rel="stylesheet" href="style.css"><link rel="stylesheet" href="cluster.css"><link rel="stylesheet" href="showcase.css">
+  <script src="app.js" defer></script>
+  <script src="cluster-model.js" defer></script>
+  <script src="cluster.js" defer></script>
+  <script src="demonstrations.js" defer></script>
+  <script src="topology.js" defer></script>
+  <script src="observability-ui.js" defer></script>
+  <script src="lab-ui.js" defer></script>
 </head>
 <body>
 <svg class="icon-defs" aria-hidden="true"><defs>
@@ -16,38 +23,297 @@
  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zm-10 9 10 5 10-5M2 17l10 5 10-5"/></symbol>
  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></symbol>
+ <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+ <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 7v5c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V7z"/><path d="m9 12 2 2 4-4"/></symbol>
+ <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
 </defs></svg>
 <div class="shell">
  <aside class="sidebar">
   <a class="brand" href="#workspace"><span class="brand-icon"><svg><use href="#i-grid"/></svg></span>RaftKV<span class="brand-period">.</span></a>
-  <div class="project-label">DEVELOPMENT CONSOLE</div>
+  <div class="sidebar-section">Cluster Showcase</div>
   <nav aria-label="Main navigation">
-   <button class="nav-item" data-view="cluster"><svg><use href="#i-grid"/></svg>Live cluster<span class="nav-shortcut">LIVE</span></button>
+   <button class="nav-item" data-view="cluster"><svg><use href="#i-grid"/></svg>Live cluster<span class="nav-badge">LIVE</span></button>
+   <button class="nav-item" data-view="observability"><svg><use href="#i-pulse"/></svg>Events &amp; Traces<span class="nav-shortcut">SSE</span></button>
+   <button class="nav-item" data-view="storage"><svg><use href="#i-db"/></svg>Logs &amp; WAL<span class="nav-shortcut">DISK</span></button>
+   <button class="nav-item" data-view="faults"><svg><use href="#i-bolt"/></svg>Fault Lab<span class="nav-shortcut">CHAOS</span></button>
+   <button class="nav-item" data-view="performance"><svg><use href="#i-arrow"/></svg>Performance<span class="nav-shortcut">PERF</span></button>
+   <button class="nav-item" data-view="verification"><svg><use href="#i-shield"/></svg>Verification<span class="nav-shortcut">CHECK</span></button>
+   <div class="sidebar-section">Prototype &amp; Docs</div>
    <button class="nav-item active" data-view="workspace" aria-current="page"><svg><use href="#i-terminal"/></svg>KV workspace<span class="nav-shortcut">01</span></button>
    <button class="nav-item" data-view="snapshots"><svg><use href="#i-snapshot"/></svg>Snapshots<span class="nav-shortcut">02</span></button>
    <button class="nav-item" data-view="implementation"><svg><use href="#i-check"/></svg>Implementation<span class="nav-shortcut">03</span></button>
    <button class="nav-item" data-view="architecture"><svg><use href="#i-layers"/></svg>Architecture<span class="nav-shortcut">04</span></button>
   </nav>
-  <div class="sidebar-note"><div class="tiny-label">CURRENT MILESTONE</div><strong>Reliability and evaluation</strong><div class="milestone-track"><span></span><span></span><span class="future"></span><span class="future"></span></div><p>Dynamic membership merged.<br>Docker recovery checks passed.</p></div>
-  <div class="sidebar-bottom"><span class="go-badge">Go</span><div><strong>Built from scratch</strong><span>Local development console</span></div></div>
+  <div class="sidebar-note"><div class="tiny-label">CURRENT MILESTONE</div><strong>Observability &amp; Showcase</strong><div class="milestone-track"><span></span><span></span><span></span><span class="future"></span></div><p>Real SSE event stream + tracing.<br>10-module cluster console.</p></div>
+  <div class="sidebar-bottom"><span class="go-badge">Go</span><div><strong>Built from scratch</strong><span>Real consensus showcase</span></div></div>
  </aside>
  <div class="app">
-  <header class="topbar"><div class="breadcrumb">RaftKV <span>/</span> Prototype <span>/</span> <strong id="breadcrumb">KV workspace</strong></div><span class="connection" id="connection">Connecting to engine</span></header>
+  <header class="topbar"><div class="breadcrumb">RaftKV <span>/</span> Console <span>/</span> <strong id="breadcrumb">KV workspace</strong></div><span class="connection" id="connection">Connecting to engine</span></header>
   <main>
-   <section class="page-heading"><div class="eyebrow">PROJECT PROGRESS / STAGES 01–08</div><div class="heading-line"><h1 id="page-title">KV workspace</h1><span class="pill">Standalone mode</span></div><p id="page-description">Write a key. Read it back. See your Go engine at work.</p></section>
-   <div class="notice"><span class="notice-symbol">i</span><span><strong>This workspace is standalone.</strong> Data lives in memory and resets when the server stops. Durable Raft runs separately with --cluster-config; this workspace does not control those nodes.</span></div>
+   <section class="page-heading"><div class="eyebrow">DYNAMIC RAFT KV · OBSERVABILITY &amp; CONSENSUS CONSOLE</div><div class="heading-line"><h1 id="page-title">KV workspace</h1><span class="pill">Standalone mode</span></div><p id="page-description">Write a key. Read it back. See your Go engine at work.</p></section>
+   <div class="notice"><span class="notice-symbol">i</span><span><strong>This workspace is standalone.</strong> Data lives in memory and resets when the server stops. Durable Raft runs separately in the Live cluster view.</span><button class="text-button" id="switch-to-cluster-btn" data-view="cluster" type="button" hidden style="margin-left:auto;white-space:nowrap">Open Live Cluster →</button></div>
 
+   <!-- VIEW: LIVE CLUSTER (Modules 1, 2, 4 summary, 6) -->
    <section class="view" id="view-cluster" hidden>
-    <div class="cluster-banner"><div><span class="eyebrow">REAL PROCESSES · DURABLE STORAGE</span><h2>Your cluster, live.</h2><p>Write through consensus. Add a learner. Promote it when caught up.</p></div><button class="button secondary" id="cluster-refresh">Refresh status</button></div>
-    <div class="stats"><div class="stat"><span>Current leader</span><strong id="cluster-leader">—</strong><small id="cluster-term">Waiting for election</small></div><div class="stat"><span>Voting members</span><strong id="cluster-voters">—</strong><small>Learners do not count toward quorum</small></div><div class="stat"><span>Membership</span><strong id="cluster-transition">—</strong><small id="cluster-updated">Connecting to local nodes</small></div></div>
-    <p id="cluster-quorum" class="cluster-help" role="status">Waiting for cluster observations.</p><section class="card"><div class="card-heading"><h2>Grow your local cluster</h2><span class="status-tag">Automatic ports</span></div><p>Create a real process with a unique ID, available ports and durable storage. Optionally join and promote automatically after catch-up. Repeat to grow the cluster; capacity depends on this machine.</p><label><input type="checkbox" id="auto-membership"> Automatically join and promote to voter</label><button class="button primary" id="create-node" disabled>Create node</button><p id="node-manager-status" class="cluster-help">Checking local process controls…</p></section>
-    <section class="card"><div class="card-heading"><h2>Guided tests</h2><span id="test-state" class="status-tag">Ready</span></div><p>These checks use real cluster APIs and uniquely named demo keys. Keep membership stable while a test runs.</p><div class="demo-test-actions"><button class="button secondary" id="test-crud">1 · Test PUT / GET / DELETE</button><button class="button secondary" id="test-replication">2 · Check replication progress</button><button class="button secondary" id="test-restart" disabled>3 · Restart selected managed node</button></div><p class="cluster-help">For test 3, select a console-created node in Membership below. It must be admitted and caught up. The test really kills and restarts it; the remaining voters must retain quorum.</p><ol id="test-evidence" aria-live="polite"><li>Choose a test. Pass appears only after its checks finish.</li></ol></section>
+    <div class="cluster-banner"><div><span class="eyebrow">REAL PROCESSES · DURABLE STORAGE</span><h2>Your cluster, live.</h2><p>Topology, replication lag, consensus KV operations, and dynamic joint-consensus membership.</p></div><div class="inline-actions"><button class="button secondary" id="cluster-refresh">Refresh status</button><button class="button secondary" data-view="observability" type="button">Open SSE &amp; Traces →</button></div></div>
+    <div class="stats"><div class="stat"><span>Current leader</span><strong id="cluster-leader">—</strong><small id="cluster-term">Waiting for election</small></div><div class="stat"><span>Voting members</span><strong id="cluster-voters">—</strong><small id="cluster-outgoing-note">Learners do not count toward quorum</small></div><div class="stat"><span>Membership</span><strong id="cluster-transition">—</strong><small id="cluster-updated">Connecting to local nodes</small></div></div>
+    <p id="cluster-quorum" class="cluster-help" role="status">Waiting for cluster observations.</p>
+
+    <!-- Module 1 & 2: Topology SVG + Node Inspector -->
+    <section class="card spaced">
+     <div class="card-heading">
+      <h2>Cluster topology &amp; node inspector</h2>
+      <div class="inline-actions">
+       <label class="topo-toggle"><input type="checkbox" id="topo-show-heartbeats" checked> Show heartbeats</label>
+       <span id="topology-live-badge" class="status-tag">Waiting for status</span>
+      </div>
+     </div>
+     <div id="topo-alert-banner" class="topo-alert info" role="status">Waiting for live node status &amp; SSE stream…</div>
+     <div class="topology-wrap">
+      <div class="topology-stage">
+       <svg id="cluster-topology-svg" class="topology-canvas" viewBox="0 0 700 420" role="img" aria-label="Live Raft cluster topology"></svg>
+       <div class="topo-legend">
+        <span><i class="topo-dot leader"></i>Leader</span>
+        <span><i class="topo-dot follower"></i>Follower</span>
+        <span><i class="topo-dot candidate"></i>Candidate</span>
+        <span><i class="topo-dot learner"></i>Learner</span>
+        <span><i class="topo-dot offline"></i>Offline</span>
+        <span><i class="topo-dot not-member"></i>Not member</span>
+        <span><i class="topo-dot retired"></i>Retired</span>
+       </div>
+       <div class="topo-counters" id="topo-msg-counters">
+        <span class="pill-stat rv">RV: <b>0</b></span>
+        <span class="pill-stat vote">Votes: <b>0</b></span>
+        <span class="pill-stat ae">Append: <b>0</b></span>
+        <span class="pill-stat ack">Rep ACK: <b>0</b></span>
+        <span class="pill-stat hb">HB: <b>0</b></span>
+        <span class="pill-stat snap">Snap: <b>0</b></span>
+        <span class="pill-stat err">RPC Err: <b>0</b></span>
+       </div>
+       <p class="subdued" style="margin:8px 0 0">Animated packets correspond strictly 1:1 to real SSE events emitted by nodes (outbound on outer lane, ACKs on return lane).</p>
+      </div>
+      <div class="inspector-panel" id="node-inspector">
+       <h3><span id="inspector-node-id">Select a node</span><span id="inspector-node-role" class="badge">None</span></h3>
+       <p class="subdued" id="inspector-hint">Click any node in the graph or cards below to inspect real diagnostics, latencies, and controls.</p>
+       <dl class="inspector-kv" id="inspector-details"></dl>
+       <div class="inline-actions" id="inspector-actions"></div>
+      </div>
+     </div>
+    </section>
+
+    <!-- Live PUT / Request Lifecycle Visualizer (Requirement #4) -->
+    <section class="card spaced" id="live-put-journey">
+     <div class="card-heading">
+      <div><h2>Live request lifecycle (PUT / GET / DELETE)</h2><span class="subdued" id="journey-meta">Submit a KV command below to trace its exact progression across WAL, replication, quorum commit, and apply.</span></div>
+      <button class="text-button" id="inspect-last-trace" type="button" hidden>Open trace waterfall →</button>
+     </div>
+     <div id="journey-pipeline" class="journey-pipeline" aria-live="polite">
+      <div class="journey-step idle" data-stage="received"><span class="js-idx">1</span><strong>Client Request</strong><small>Waiting</small></div>
+      <div class="journey-step idle" data-stage="wal_appended"><span class="js-idx">2</span><strong>WAL Append</strong><small>—</small></div>
+      <div class="journey-step idle" data-stage="proposed"><span class="js-idx">3</span><strong>Leader Proposal</strong><small>—</small></div>
+      <div class="journey-step idle" data-stage="replicated"><span class="js-idx">4</span><strong>Replication</strong><small>—</small></div>
+      <div class="journey-step idle" data-stage="committed"><span class="js-idx">5</span><strong>Quorum Commit</strong><small>—</small></div>
+      <div class="journey-step idle" data-stage="applied"><span class="js-idx">6</span><strong>SM Apply</strong><small>—</small></div>
+      <div class="journey-step idle" data-stage="responded"><span class="js-idx">7</span><strong>Client Response</strong><small>—</small></div>
+     </div>
+     <div id="journey-followers" class="journey-followers subdued">No active traced command yet.</div>
+    </section>
+
+    <!-- Module 4 (Inline real-time replication progress bars) -->
+    <section class="card spaced">
+     <div class="card-heading"><h2>Real-time replication &amp; commit progress</h2><span id="rep-summary-tag" class="status-tag">Leader baseline</span></div>
+     <div id="replication-bars" class="rep-bars"><p class="subdued">Waiting for node observations…</p></div>
+    </section>
+
+    <section class="card spaced"><div class="card-heading"><h2>Grow your local cluster</h2><span class="status-tag">Automatic ports</span></div><p>Create a real process with a unique ID, available ports and durable storage. Optionally join and promote automatically after catch-up. Repeat to grow the cluster; capacity depends on this machine.</p><label><input type="checkbox" id="auto-membership"> Automatically join and promote to voter</label><button class="button primary" id="create-node" disabled>Create node</button><p id="node-manager-status" class="cluster-help">Checking local process controls…</p></section>
+    <section class="card spaced"><div class="card-heading"><h2>Quick cluster checks</h2><span id="test-state" class="status-tag">Ready</span></div><p>These checks use real cluster APIs and uniquely named demo keys. Keep membership stable while a test runs. Open <a href="#verification" data-view="verification" style="text-decoration:underline">Verification</a> for the full suite &amp; reports.</p><div class="demo-test-actions"><button class="button secondary" id="test-crud">1 · Test PUT / GET / DELETE</button><button class="button secondary" id="test-replication">2 · Check replication progress</button><button class="button secondary" id="test-restart" disabled>3 · Restart selected managed node</button></div><p class="cluster-help">For test 3, select a console-managed node in Membership below. It must be admitted and caught up. The test really kills and restarts it; the remaining voters must retain quorum.</p><ol id="test-evidence" aria-live="polite"><li>Choose a test. Pass appears only after its checks finish.</li></ol></section>
     <div id="cluster-nodes" class="cluster-nodes" aria-live="polite"></div>
     <div class="workspace-grid"><section class="card"><div class="card-heading"><h2>Replicated key-value commands</h2><span class="status-tag">Quorum required</span></div><form id="cluster-kv"><label for="cluster-operation">Operation</label><select id="cluster-operation"><option>PUT</option><option>GET</option><option>DELETE</option></select><label for="cluster-key">Key</label><input id="cluster-key" placeholder="greeting" required><label for="cluster-value">Value (PUT only)</label><input id="cluster-value" placeholder="Hello from RaftKV"><button class="button primary" type="submit">Run on leader</button></form><p class="cluster-help">Reads also go through Raft. A successful write has been committed and applied. Data survives node restarts.</p></section>
-    <section class="card"><div class="card-heading"><h2>Membership</h2><span class="status-tag">Stage 6</span></div><form id="cluster-membership"><label for="cluster-member">Node</label><select id="cluster-member"></select><label for="cluster-action">Action</label><select id="cluster-action"><option value="join">Join as learner</option><option value="promote">Promote to voter</option><option value="remove">Remove member</option></select><button class="button primary" type="submit">Apply membership change</button></form><button class="button secondary" id="remove-node" type="button">Remove selected member</button><p class="cluster-help">Removal retires the ID permanently; it does not delete its data or stop its process. Use Crash process separately if needed. Create a node above (or use node4), join it as a learner, wait for catch-up, then promote it. Wait for membership to become stable before another change. Removed IDs cannot be reused.</p></section></div>
-    <section class="card"><div class="card-heading"><h2>Last operation</h2><span id="cluster-result-label">Ready</span></div><pre id="cluster-result" class="cluster-result" aria-live="polite">Status updates every two seconds. Choose an operation to begin.</pre></section>
-    <section class="card cluster-help"><h2>What this demonstrates</h2><p>Leader election, replication, quorum commits, WAL durability, automatic snapshots, learner catch-up, joint-consensus promotion and removal are real backend features.</p><p>Stopping a process is different from removing membership. Console-created nodes have real Crash and Restart controls. Use terminals for externally started nodes. The cards show unreachable nodes and elections; these controls do not simulate failures. Bulk key listing and restoring arbitrary snapshots into the live cluster are not supported. The standalone workspace retains its separate capture/restore tools.</p></section>
+    <section class="card"><div class="card-heading"><h2>Membership</h2><span class="status-tag">Stage 6 · Joint Consensus</span></div><form id="cluster-membership"><label for="cluster-member">Node</label><select id="cluster-member"></select><div id="membership-readiness" class="cluster-help"></div><label for="cluster-action">Action</label><select id="cluster-action"><option value="join">Join as learner</option><option value="promote">Promote to voter</option><option value="remove">Remove member</option></select><button class="button primary" type="submit">Apply membership change</button></form><button class="button secondary" id="remove-node" type="button">Remove selected member</button><p class="cluster-help">Removal retires the ID permanently; it does not delete its data or stop its process. Create a node above (or use node4), join it as a learner, wait for catch-up, then promote it.</p></section></div>
+    <section class="card spaced"><div class="card-heading"><h2>Last operation</h2><div class="inline-actions"><span id="cluster-result-label">Ready</span></div></div><pre id="cluster-result" class="cluster-result" aria-live="polite">Status updates every two seconds. Choose an operation to begin.</pre></section>
+    <section class="card cluster-help"><h2>What this demonstrates</h2><p>Leader election, replication, quorum commits, WAL durability, automatic snapshots, learner catch-up, joint-consensus promotion and removal are real backend features.</p><p>Stopping a process is different from removing membership. Console-managed nodes have real Crash and Restart controls. Use terminals for externally started nodes. Bulk key listing and restoring arbitrary snapshots into the live cluster remain separate in the standalone workspace.</p></section>
    </section>
+
+   <!-- VIEW: EVENTS & TRACES (Modules 3 & 4) -->
+   <section class="view" id="view-observability" hidden>
+    <section class="card spaced">
+     <div class="card-heading">
+      <div><h2>Real-time Raft SSE event stream</h2><span class="subdued" id="sse-stats">Connecting…</span></div>
+      <div class="inline-actions"><span id="sse-status" class="badge info">Idle</span><span id="sse-drops" class="badge">Drops: 0</span></div>
+     </div>
+     <div class="toolbar">
+      <select id="sse-filter-node"><option value="">All nodes</option></select>
+      <select id="sse-filter-category">
+       <option value="">All categories</option>
+       <option value="election">Election</option>
+       <option value="replication">Replication</option>
+       <option value="commit">Commit</option>
+       <option value="apply">Apply</option>
+       <option value="wal">WAL</option>
+       <option value="snapshot">Snapshot</option>
+       <option value="membership">Membership</option>
+       <option value="lifecycle">Lifecycle</option>
+       <option value="rpc">RPC</option>
+       <option value="error">Error</option>
+       <option value="bridge">Bridge</option>
+      </select>
+      <label><input type="checkbox" id="sse-exclude-heartbeats" checked> Hide heartbeats in feed</label>
+      <button class="button secondary" id="sse-pause" type="button">Pause stream</button>
+      <button class="button secondary" id="sse-clear" type="button">Clear view</button>
+     </div>
+     <div id="sse-feed" class="event-feed" aria-live="polite"><div class="subdued">Waiting for SSE events from /demo/api/cluster/events…</div></div>
+    </section>
+
+    <section class="card spaced">
+     <div class="card-heading"><h2>Request lifecycle tracer (PUT / GET / DELETE)</h2><button class="button secondary" id="trace-refresh" type="button">Refresh traces</button></div>
+     <form id="trace-run-form" class="toolbar">
+      <select id="trace-op"><option value="PUT">PUT</option><option value="GET">GET</option><option value="DELETE">DELETE</option></select>
+      <input id="trace-key" placeholder="trace:sample" required>
+      <input id="trace-value" placeholder="value (PUT only)">
+      <button class="button primary" type="submit">Run traced command</button>
+     </form>
+     <div class="trace-split">
+      <div>
+       <div class="subdued" style="margin-bottom:8px">Recent traced requests</div>
+       <div id="trace-list" class="trace-list"><div class="card-body subdued">No traced requests yet.</div></div>
+      </div>
+      <div>
+       <div class="subdued" style="margin-bottom:8px" id="trace-detail-heading">Select a trace to inspect pipeline stage timestamps</div>
+       <div id="trace-waterfall" class="waterfall"><p class="subdued">Stages: received → encoded → wal_appended → proposed → replication_sent → replicated → committed → applied → responded.</p></div>
+      </div>
+     </div>
+    </section>
+   </section>
+
+   <!-- VIEW: LOGS & WAL (Modules 5 & 8) -->
+   <section class="view" id="view-storage" hidden>
+    <div class="toolbar card spaced" style="border-radius:10px">
+     <label>Target node <select id="storage-node-select"></select></label>
+     <label>Entry kind <select id="log-filter-kind"><option value="">All kinds</option><option value="command">command</option><option value="noop">noop</option><option value="configuration">configuration</option></select></label>
+     <label>From index <input id="log-from-index" type="number" min="0" placeholder="latest 100" style="width:120px"></label>
+     <button class="button primary" id="storage-refresh" type="button">Inspect node storage</button>
+    </div>
+
+    <section class="card spaced">
+     <div class="card-heading"><h2>Raft log explorer</h2><span id="log-summary-badge" class="status-tag">—</span></div>
+     <div class="log-table-wrap">
+      <table>
+       <thead><tr><th>Index</th><th>Term</th><th>Kind</th><th>Summary</th><th>Size</th><th>Committed</th><th>Applied</th></tr></thead>
+       <tbody id="log-table-body"><tr><td colspan="7" class="subdued">Select a node and inspect storage.</td></tr></tbody>
+      </table>
+     </div>
+    </section>
+
+    <div class="showcase-grid-2">
+     <section class="card">
+      <div class="card-heading"><h2>WAL metadata &amp; sync latency</h2><span id="wal-health-badge" class="status-tag">—</span></div>
+      <div class="card-body"><dl class="inspector-kv" id="wal-details"><dt>Status</dt><dd>Not loaded</dd></dl></div>
+     </section>
+     <section class="card">
+      <div class="card-heading"><h2>Active snapshot inspector</h2><span id="snapshot-health-badge" class="status-tag">—</span></div>
+      <div class="card-body"><dl class="inspector-kv" id="snapshot-details"><dt>Status</dt><dd>Not loaded</dd></dl></div>
+     </section>
+    </div>
+   </section>
+
+   <!-- VIEW: FAULT LAB (Module 7) -->
+   <section class="view" id="view-faults" hidden>
+    <div class="notice" id="fault-capability-note">Checking fault-injection capabilities…</div>
+    <div class="showcase-grid-2">
+     <section class="card">
+      <div class="card-heading"><h2>Process crash &amp; restart controls</h2><span class="status-tag">Managed nodes</span></div>
+      <div class="card-body">
+       <p>Safely terminate and restart real managed child processes while keeping their WAL directories intact.</p>
+       <div id="fault-process-list"></div>
+      </div>
+     </section>
+     <section class="card">
+      <div class="card-heading"><h2>Network &amp; transport faults</h2><span id="fault-transport-badge" class="status-tag draft">Checking…</span></div>
+      <div class="card-body">
+       <label>Duration in seconds (1–120) <input id="fault-ttl" type="number" min="1" max="120" value="15"></label>
+       <form id="fault-partition-form">
+        <label>Isolate / partition node <select id="fault-target-node"></select></label>
+        <div class="inline-actions" style="margin:10px 0 18px">
+         <button class="button secondary" id="fault-isolate-btn" type="submit" disabled>Partition node</button>
+         <button class="button primary" id="fault-heal-all" type="button" disabled>Heal all faults</button>
+        </div>
+       </form>
+       <form id="fault-link-form">
+        <label>Outbound destination <select id="fault-peer"></select></label>
+        <label>Random extra delay (ms) <input id="fault-jitter" type="number" min="0" max="5000" value="0"></label>
+        <label>RPC delay (ms) <input id="fault-delay-ms" type="number" min="0" max="5000" value="150"></label>
+        <label style="margin-top:10px">Packet drop % <input id="fault-drop-pct" type="number" min="0" max="100" value="25"></label>
+        <button class="button secondary" id="fault-apply-net" type="submit" style="margin-top:12px" disabled>Apply transport fault</button>
+        <p id="fault-feedback" role="status"></p>
+       </form>
+      </div>
+     </section>
+    </div>
+    <section class="card">
+     <div class="card-heading"><h2>Observed fault impact &amp; safety status</h2><span class="status-tag">Real telemetry</span></div>
+     <div class="card-body" id="fault-impact-summary"><p class="subdued">Waiting for cluster observations…</p></div>
+    </section>
+   </section>
+
+   <!-- VIEW: PERFORMANCE (Module 9) -->
+   <section class="view" id="view-performance" hidden>
+    <div class="showcase-grid-3">
+     <div class="stat"><span>Measured Trace P50 / P95</span><strong id="perf-p50-p95">—</strong><small id="perf-trace-count">From observed requests</small></div>
+     <div class="stat"><span>Leader Commit / WAL Avg</span><strong id="perf-wal-commit">—</strong><small>From leader Diagnostics</small></div>
+     <div class="stat"><span>Last Workload Throughput</span><strong id="perf-throughput">—</strong><small id="perf-workload-note">Run measured probe below</small></div>
+    </div>
+
+    <section class="card spaced">
+     <div class="card-heading"><h2>Measured per-node latencies &amp; RPC counters</h2><button class="button secondary" id="perf-refresh" type="button">Refresh metrics</button></div>
+     <div class="log-table-wrap">
+      <table>
+       <thead><tr><th>Node</th><th>Role</th><th>Commit Avg</th><th>WAL Append Avg</th><th>WAL HardState Avg</th><th>Snapshot Avg</th><th>Election Last</th><th>AE Sent / Failed</th></tr></thead>
+       <tbody id="perf-node-table"><tr><td colspan="8" class="subdued">Loading diagnostics…</td></tr></tbody>
+      </table>
+     </div>
+    </section>
+
+    <div class="showcase-grid-2">
+     <section class="card">
+      <div class="card-heading"><h2>Recent traced request latencies (ms)</h2><span class="status-tag">Actual measurements</span></div>
+      <div class="chart-box"><svg id="perf-latency-chart" class="chart-svg" viewBox="0 0 560 200" role="img" aria-label="Measured request latency chart"></svg></div>
+     </section>
+     <section class="card">
+      <div class="card-heading"><h2>Configurable workload runner</h2><span id="perf-runner-badge" class="status-tag">Browser HTTP probe</span></div>
+      <form id="perf-workload-form" class="card-body">
+       <label>Workload mix <select id="perf-mix"><option value="put_get">PUT + GET pairs</option><option value="put_only">PUT writes only</option><option value="get_only">GET reads only</option></select></label>
+       <label style="margin-top:10px">Operations count <input id="perf-count" type="number" min="1" max="100" value="20"></label>
+       <label style="margin-top:10px">Concurrency <input id="perf-concurrency" type="number" min="1" max="8" value="2"></label>
+       <button class="button primary" id="perf-run-btn" type="submit" style="margin-top:14px">Run measured workload</button>
+       <p class="subdued" id="perf-run-status" style="margin-top:10px">Measures real end-to-end HTTP requests to the elected leader via /demo/api/cluster/command.</p>
+      </form>
+     </section>
+    </div>
+   </section>
+
+   <!-- VIEW: VERIFICATION (Module 10) -->
+   <section class="view" id="view-verification" hidden>
+    <section class="card spaced">
+     <div class="card-heading">
+      <div><h2>Automated verification center</h2><span class="subdued">Live invariant checks, CRUD + trace probe, log matching &amp; WAL integrity</span></div>
+      <div class="inline-actions">
+       <span id="verify-overall" class="status-tag">Not run</span>
+       <button class="button primary" id="verify-run-all" type="button">Run all live checks</button>
+       <button class="button secondary" id="verify-export-json" type="button" disabled>Download JSON</button>
+       <button class="button secondary" id="verify-export-md" type="button" disabled>Download Markdown</button>
+      </div>
+     </div>
+     <div id="verify-results">
+      <div class="verify-row"><strong>Ready</strong><span class="badge">PENDING</span><span>—</span><span class="subdued">Click "Run all live checks" to execute real consensus, log, WAL, and trace assertions.</span></div>
+     </div>
+    </section>
+    <section class="card">
+     <div class="card-heading"><h2>Generated verification report (Markdown)</h2><span id="verify-backend-cap" class="status-tag">Live checks</span></div>
+     <pre id="verify-report-preview" class="report-pre">// Run checks to generate a reproducible report from observed cluster responses.</pre>
+    </section>
+   </section>
+
+   <!-- EXISTING STANDALONE WORKSPACE & SNAPSHOTS & DOCS -->
    <section class="view" id="view-workspace">
     <div class="stats">
      <div class="stat"><div><span>Keys in memory</span><strong id="key-count">—</strong></div><span class="stat-icon"><svg><use href="#i-db"/></svg></span><small>Current engine state</small></div>
@@ -81,20 +347,18 @@
    </section>
 
    <section class="view" id="view-implementation" hidden>
-    <div class="implementation-intro"><span class="large-check"><svg><use href="#i-check"/></svg></span><div><h2>From a KV engine to durable Raft nodes.</h2><p>Implementation report · 25 November 2026. These are verified project milestones, not live cluster telemetry.</p></div></div>
-    <div class="stage-grid"><section class="card"><div class="stage-head"><span class="stage-number">01</span><div><span class="eyebrow">FOUNDATION</span><h2>System foundations</h2></div><span class="status-tag draft">Review pending</span></div><ul class="feature-list"><li><b>Go packages and contracts</b><span>StateMachine, Storage, Transport, RaftNode and generated RPC types.</span></li><li><b>Governance close-out</b><span>SDD reconciliation, interface freeze and repository review remain open.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">02</span><div><span class="eyebrow">KV ENGINE</span><h2>Standalone state machine</h2></div><span class="status-tag ">Implemented</span></div><ul class="feature-list"><li><b>PUT / GET / DELETE</b><span>Deterministic commands, empty-value handling and ordered application.</span></li><li><b>KV snapshots</b><span>Capture and replacement restore are available in this standalone workspace.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">03</span><div><span class="eyebrow">CONSENSUS</span><h2>Raft core</h2></div><span class="status-tag ">Implemented</span></div><ul class="feature-list"><li><b>Elections and replication</b><span>Voter-majority commitment, leader no-op, log repair and ordered application.</span></li><li><b>Failure tests</b><span>Partitions, stale replies, learner quorum rules and concurrent proposals. Team review pending.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">04</span><div><span class="eyebrow">NETWORKING</span><h2>Real node communication</h2></div><span class="status-tag ">Integration tested</span></div><ul class="feature-list"><li><b>HTTP + gRPC + CLI</b><span>Reads and writes go through Raft; followers redirect clients to the leader.</span></li><li><b>Configurable node counts</b><span>TCP tests cover 1, 3, 5 and 7 nodes. Docker CI passed real 3→5-node membership and crash recovery checks.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">05</span><div><span class="eyebrow">DURABILITY</span><h2>Snapshots + durable startup</h2></div><span class="status-tag">Implemented + tested</span></div><ul class="feature-list"><li><b>Durable separate processes</b><span>Checksummed WAL, exclusive data directories and restart identity validation.</span></li><li><b>Snapshot recovery checked</b><span>Snapshot catch-up, compaction, disk-full and I/O fault recovery, leader kill and full restart tested.</span></li><li><b>Milestone complete</b><span>Stage 5 implementation and recovery matrix passed CI and were merged. Broader fault histories are Stage 7.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">06</span><div><span class="eyebrow">MEMBERSHIP</span><h2>Change the live cluster</h2></div><span class="status-tag">Merged</span></div><ul class="feature-list"><li><b>Join → learn → promote</b><span>Durable joint consensus, learner snapshots and gated promotion are implemented in the backend.</span></li><li><b>Safe removal</b><span>Removal, interrupted finalization and four-process restart tests pass. Use the Live cluster tab or raftctl. Phase 6 is merged.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">07</span><div><span class="eyebrow">RELIABILITY</span><h2>Faults and observability</h2></div><span class="status-tag draft">Implemented · acceptance pending</span></div><ul class="feature-list"><li><b>Existing evidence</b><span>Core, network, WAL and real-process failure tests run with the race detector.</span></li><li><b>Delivered</b><span>Concurrent write/join and restart-during-catch-up tests, bounded histories, capacity limits, commit-progress logs and metrics are implemented. The nightly workflow is added; an observed scheduled run and consensus review remain.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">08</span><div><span class="eyebrow">FINAL INTEGRATION</span><h2>Cluster UI + evaluation</h2></div><span class="status-tag draft">In progress</span></div><ul class="feature-list"><li><b>Real cluster dashboard</b><span>Live node status, replicated commands and membership controls are connected. Console-managed processes have browser creation, automatic ports, crash/restart and guided test controls.</span></li><li><b>Delivery</b><span>Durable Docker acceptance passed. Live UI and operator runbook are available. Repeated 3/5-node evaluation, an architecture index and write-sequence diagram are available. Fresh-checkout demo acceptance, final report/deck, reviews and release close-out remain.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">09</span><div><span class="eyebrow">OPTIONAL</span><h2>Post-MVP extensions</h2></div><span class="status-tag neutral">Stretch</span></div><ul class="feature-list"><li><b>Only after the MVP</b><span>Evaluate ReadIndex, pre-vote/check-quorum, leadership transfer and performance improvements.</span></li><li><b>No etcd product-parity claim</b><span>MVCC, watches, transactions and leases are not part of the agreed MVP.</span></li></ul></section></div>
-    <section class="card runbook"><div class="card-heading"><h2>Run the durable cluster without Docker</h2><span class="status-tag">Separate processes</span></div><div class="card-body"><p>Use the checked-in configs/local-three-node.json. Start one command per terminal from the repository root after building. Each node needs its own data directory.</p><pre>./bin/raftkv --node-id node1 --cluster-config configs/local-three-node.json --data-dir data/node1 --http-addr 127.0.0.1:8101 --grpc-addr 127.0.0.1:9101
+    <div class="implementation-intro"><span class="large-check"><svg><use href="#i-check"/></svg></span><div><h2>From a KV engine to an observable Raft showcase.</h2><p>Implementation report · Built-in Go consensus, WAL, dynamic membership, SSE event streaming, tracing, and verification UI.</p></div></div>
+    <div class="stage-grid"><section class="card"><div class="stage-head"><span class="stage-number">01</span><div><span class="eyebrow">FOUNDATION</span><h2>System foundations</h2></div><span class="status-tag">Implemented</span></div><ul class="feature-list"><li><b>Go packages and contracts</b><span>StateMachine, Storage, Transport, RaftNode and generated RPC types.</span></li><li><b>Windows + POSIX support</b><span>Cross-platform file locking, WAL compaction, and PowerShell/Bash runners.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">02</span><div><span class="eyebrow">KV ENGINE</span><h2>Standalone state machine</h2></div><span class="status-tag">Implemented</span></div><ul class="feature-list"><li><b>PUT / GET / DELETE</b><span>Deterministic commands, empty-value handling and ordered application.</span></li><li><b>KV snapshots</b><span>Capture and replacement restore are available in this standalone workspace.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">03</span><div><span class="eyebrow">CONSENSUS</span><h2>Raft core</h2></div><span class="status-tag">Implemented</span></div><ul class="feature-list"><li><b>Elections and replication</b><span>Voter-majority commitment, leader no-op, log repair and ordered application.</span></li><li><b>Failure tests</b><span>Partitions, stale replies, learner quorum rules and concurrent proposals.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">04</span><div><span class="eyebrow">NETWORKING</span><h2>Real node communication</h2></div><span class="status-tag">Integration tested</span></div><ul class="feature-list"><li><b>HTTP + gRPC + CLI</b><span>Reads and writes go through Raft; followers redirect clients to the leader.</span></li><li><b>Configurable node counts</b><span>TCP tests cover 1, 3, 5 and 7 nodes plus Docker Compose acceptance.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">05</span><div><span class="eyebrow">DURABILITY</span><h2>Snapshots + durable startup</h2></div><span class="status-tag">Implemented + tested</span></div><ul class="feature-list"><li><b>Durable separate processes</b><span>Checksummed WAL, exclusive data directories and restart identity validation.</span></li><li><b>Snapshot recovery checked</b><span>Snapshot catch-up, compaction, disk-full and I/O fault recovery tested.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">06</span><div><span class="eyebrow">MEMBERSHIP</span><h2>Change the live cluster</h2></div><span class="status-tag">Implemented</span></div><ul class="feature-list"><li><b>Join → learn → promote</b><span>Durable joint consensus, learner snapshots and gated promotion.</span></li><li><b>Safe removal</b><span>Removal, interrupted finalization and four-process restart tests pass.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">07</span><div><span class="eyebrow">OBSERVABILITY</span><h2>SSE events, tracing &amp; metrics</h2></div><span class="status-tag">Implemented</span></div><ul class="feature-list"><li><b>Unified non-blocking EventBus + SSE</b><span>Monotonic IDs, Last-Event-ID replay, gap/drop accounting, and heartbeat keepalives.</span></li><li><b>Request tracing &amp; inspection</b><span>End-to-end PUT/GET/DELETE stage timelines plus read-only log/WAL/snapshot APIs.</span></li></ul></section><section class="card"><div class="stage-head"><span class="stage-number">08</span><div><span class="eyebrow">SHOWCASE UI</span><h2>Interactive 10-module console</h2></div><span class="status-tag">Implemented</span></div><ul class="feature-list"><li><b>Topology, replication &amp; inspection</b><span>Live SVG cluster graph, node inspector, SSE stream, trace waterfall, log &amp; WAL explorers.</span></li><li><b>Lab, performance &amp; verification</b><span>Fault controls, measured latency dashboard, and automated live verification reports.</span></li></ul></section></div>
+    <section class="card runbook"><div class="card-heading"><h2>Run the durable cluster</h2><span class="status-tag">Separate processes</span></div><div class="card-body"><p>Use configs/local-three-node.json (or scripts/run-local-demo.ps1 on Windows / scripts/run-local-demo.sh on Linux/macOS).</p><pre>./bin/raftkv --node-id node1 --cluster-config configs/local-three-node.json --data-dir data/node1 --http-addr 127.0.0.1:8101 --grpc-addr 127.0.0.1:9101
 ./bin/raftkv --node-id node2 --cluster-config configs/local-three-node.json --data-dir data/node2 --http-addr 127.0.0.1:8102 --grpc-addr 127.0.0.1:9102
-./bin/raftkv --node-id node3 --cluster-config configs/local-three-node.json --data-dir data/node3 --http-addr 127.0.0.1:8103 --grpc-addr 127.0.0.1:9103</pre><p>After election, send a command to any reachable node:</p><pre>./bin/raftctl --endpoint http://127.0.0.1:8101 put greeting hello
-./bin/raftctl --endpoint http://127.0.0.1:8102 get greeting</pre><p>Static N and live join, promotion and removal are supported by the backend. See docs/stage6-status.md for commands. Docker Compose now launches durable nodes; the acceptance suite tests joins, promotions and crash recovery.</p></div></section>
-    <section class="card runbook"><div class="card-heading"><h2>Measured cluster evaluation</h2><span class="status-tag">5 November 2026</span></div><div class="card-body"><p>Three runs per cluster · 100 PUT/GET pairs per run · 4 workers · 128-byte values · durable WAL. All 1,200 measured requests succeeded. Every run also recovered retained data after leader failure.</p><div class="table-wrap"><table class="evaluation-table"><thead><tr><th>Nodes</th><th>Requests / s</th><th>PUT p95 ms</th><th>GET p95 ms</th><th>Recovery s</th></tr></thead><tbody><tr><td>3</td><td>124.75–137.21</td><td>49.16–69.27</td><td>55.30–70.22</td><td>1.19–1.72</td></tr><tr><td>5</td><td>97.27–113.65</td><td>53.39–103.92</td><td>93.06–105.84</td><td>0.96–1.04</td></tr></tbody></table></div><p>Ranges show variation across three runs. p95 means 95% of measured requests finished within that time. Recovery ends at a successful read of retained data. All nodes share this development machine and disk; background demo and validation activity were present. These are local integration measurements, not a production capacity comparison or service guarantee.</p></div></section><section class="card runbook"><div class="card-heading"><h2>Verification and release</h2><span class="status-tag">Evidence</span></div><div class="card-body"><p>Build, tests, race detection and durable Docker acceptance passed for revision 5f0ce6d. This is a recorded result, not a live CI feed.</p><p><a href="https://github.com/DynamicRaftKV/dynamic-raft-kv/actions/runs/45461843340" target="_blank" rel="noopener">View verified CI run ↗</a></p><p>Majority-loss recovery checks and a repeatable 3- and 5-node evaluation are now included. Final acceptance still requires independent review, evaluation acceptance and release materials. Process liveness does not guarantee quorum.</p></div></section><div class="next-stage"><span class="mono">NEXT / VALIDATION → 8</span><div><h3>Validate reliability and integration</h3><p>Membership includes joint quorum checks and a four-process join, promotion and restart test. Reliability histories, proposal limits, metrics, cluster controls and Docker acceptance are implemented. Review, evaluation and release acceptance remain.</p></div><span class="status-tag neutral">Pending</span></div>
+./bin/raftkv --node-id node3 --cluster-config configs/local-three-node.json --data-dir data/node3 --http-addr 127.0.0.1:8103 --grpc-addr 127.0.0.1:9103</pre></div></section>
    </section>
 
    <section class="view" id="view-architecture" hidden>
-    <section class="card architecture-card"><div class="card-heading"><h2>The path running in this prototype</h2><span class="status-tag">Active demo</span></div><div class="flow"><div class="flow-node"><span class="flow-label">PRESENTATION</span><svg><use href="#i-grid"/></svg><h3>Browser console</h3><p>Commands &amp; state inspection</p></div><span class="flow-arrow">→</span><div class="flow-node"><span class="flow-label">DEMO ADAPTER</span><svg><use href="#i-terminal"/></svg><h3>Go HTTP bridge</h3><p>Opt-in /demo/ routes</p></div><span class="flow-arrow">→</span><div class="flow-node live-node"><span class="flow-label">STAGE 2</span><svg><use href="#i-db"/></svg><h3>StateMachine</h3><p>Apply · Snapshot · Restore</p></div></div><div class="architecture-note">The console calls the real Go engine through a separate demo adapter. This path stays memory-only. The separate durable server uses the implemented Raft HTTP API.</div></section>
-    <section class="card architecture-card planned"><div class="card-heading"><h2>The implemented durable process path</h2><span class="status-tag">Separate cluster mode</span></div><div class="planned-flow"><span>Client API</span><b>→</b><span>Raft leader</span><b>→</b><span>Replicated log</span><b>→</b><span>Commit</span><b>→</b><span>StateMachine</span></div><div class="architecture-note">The durable path includes the HTTP API, Raft elections and replication, synced WAL, quorum commit and state machine. Real-process restart tests pass. The Live cluster tab connects to those nodes through an allowlisted local bridge; no cluster metrics are simulated.</div></section>
+    <section class="card architecture-card"><div class="card-heading"><h2>The path running in this showcase</h2><span class="status-tag">Active console</span></div><div class="flow"><div class="flow-node"><span class="flow-label">PRESENTATION</span><svg><use href="#i-grid"/></svg><h3>Browser console</h3><p>Topology, SSE &amp; Verification</p></div><span class="flow-arrow">→</span><div class="flow-node"><span class="flow-label">CLUSTER BRIDGE</span><svg><use href="#i-pulse"/></svg><h3>Go HTTP + SSE Hub</h3><p>/demo/api/cluster/* &amp; Tracing</p></div><span class="flow-arrow">→</span><div class="flow-node live-node"><span class="flow-label">RAFT CLUSTER</span><svg><use href="#i-db"/></svg><h3>RaftNode + WAL + KV</h3><p>Consensus · WAL · Snapshots</p></div></div><div class="architecture-note">The Live cluster, Events &amp; Traces, Logs &amp; WAL, Fault Lab, Performance, and Verification views query real cluster nodes over HTTP/SSE. The KV workspace and Snapshots views remain an isolated memory-only sandbox.</div></section>
+    <section class="card architecture-card planned"><div class="card-heading"><h2>The durable consensus pipeline</h2><span class="status-tag">Per-request trace path</span></div><div class="planned-flow"><span>HTTP API</span><b>→</b><span>WAL Append</span><b>→</b><span>gRPC Replicate</span><b>→</b><span>Quorum Commit</span><b>→</b><span>StateMachine Apply</span></div><div class="architecture-note">Every GET, PUT, and DELETE passes through the elected leader's Raft log and WAL before acknowledging. Followers redirect clients with HTTP 307.</div></section>
    </section>
-   <footer class="page-footer"><span>RaftKV <span class="footer-dot">/</span> A Go key-value store, built from scratch.</span><span>Live cluster + diagnostics · Stages 7–8 implemented · final acceptance pending</span></footer>
+   <footer class="page-footer"><span>RaftKV <span class="footer-dot">/</span> A Go key-value store, built from scratch.</span><span>Live SSE observability · 10-module showcase console</span></footer>
   </main>
  </div>
 </div>

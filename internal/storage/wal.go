@@ -10,7 +10,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"time"
 )
 
 var (
@@ -46,15 +48,53 @@ type walFile interface {
 // One process owns a directory. Snapshots publish as a single WAL record;
 // compaction atomically replaces the WAL with a checkpoint and retained suffix.
 type WAL struct {
-	mu             sync.Mutex
-	file           walFile
-	lock           *os.File
-	state          Recovered
-	failed         error
-	closed         bool
-	dir            string
-	checkpointHook func(string)  // package tests observe crash boundaries
-	checkpointIO   *checkpointIO // nil uses OS operations; package tests inject faults
+	mu               sync.Mutex
+	file             walFile
+	lock             *os.File
+	state            Recovered
+	failed           error
+	closed           bool
+	dir              string
+	hardStateRecords uint64
+	appendRecords    uint64
+	snapshotRecords  uint64
+	compactionsTotal uint64
+	trimmedTailBytes int64
+	lastRecordType   string
+	syncCount        uint64
+	syncLastNs       int64
+	syncTotalNs      int64
+	syncMaxNs        int64
+	checkpointHook   func(string)  // package tests observe crash boundaries
+	checkpointIO     *checkpointIO // nil uses OS operations; package tests inject faults
+}
+
+// WALStats provides a read-only summary of WAL metadata, frame counts, and sync latencies.
+type WALStats struct {
+	Dir                   string    `json:"dir"`
+	FilePath              string    `json:"file_path"`
+	FileSizeBytes         int64     `json:"file_size_bytes"`
+	MagicHeader           string    `json:"magic_header"`
+	HardState             HardState `json:"hard_state"`
+	HasSnapshot           bool      `json:"has_snapshot"`
+	SnapshotBoundaryIndex uint64    `json:"snapshot_boundary_index"`
+	SnapshotBoundaryTerm  uint64    `json:"snapshot_boundary_term"`
+	ActiveSuffixEntries   int       `json:"active_suffix_entries"`
+	FirstSuffixIndex      uint64    `json:"first_suffix_index"`
+	LastSuffixIndex       uint64    `json:"last_suffix_index"`
+	HardStateRecords      uint64    `json:"hard_state_records"`
+	AppendRecords         uint64    `json:"append_records"`
+	SnapshotRecords       uint64    `json:"snapshot_records"`
+	CompactionsTotal      uint64    `json:"compactions_total"`
+	TrimmedTailBytes      int64     `json:"trimmed_tail_bytes"`
+	LastRecordType        string    `json:"last_record_type,omitempty"`
+	SyncCount             uint64    `json:"sync_count"`
+	SyncLastNs            int64     `json:"sync_last_ns"`
+	SyncAvgNs             int64     `json:"sync_avg_ns"`
+	SyncMaxNs             int64     `json:"sync_max_ns"`
+	Poisoned              bool      `json:"poisoned"`
+	Closed                bool      `json:"closed"`
+	Error                 string    `json:"error,omitempty"`
 }
 
 var _ Storage = (*WAL)(nil)
@@ -97,9 +137,11 @@ func OpenWAL(dir string) (*WAL, error) {
 		if err := writeAll(f, []byte(walMagic)); err != nil {
 			return nil, err
 		}
+		syncStart := time.Now()
 		if err := f.Sync(); err != nil {
 			return nil, err
 		}
+		w.recordSync(time.Since(syncStart))
 		if err := syncDirectory(dir); err != nil {
 			return nil, err
 		}
@@ -145,6 +187,16 @@ func durableMkdir(path string) error {
 	return nil
 }
 func syncDirectory(path string) error {
+	if runtime.GOOS == "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("storage: %s is not a directory", path)
+		}
+		return nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -236,10 +288,30 @@ func (w *WAL) replay() error {
 	}
 }
 func (w *WAL) trimTail(offset int64) error {
+	if endOffset, err := w.file.Seek(0, io.SeekEnd); err == nil && endOffset > offset {
+		w.trimmedTailBytes += endOffset - offset
+	}
 	if err := w.file.Truncate(offset); err != nil {
 		return err
 	}
-	return w.file.Sync()
+	syncStart := time.Now()
+	if err := w.file.Sync(); err != nil {
+		return err
+	}
+	w.recordSync(time.Since(syncStart))
+	return nil
+}
+func (w *WAL) recordSync(d time.Duration) {
+	ns := d.Nanoseconds()
+	if ns < 0 {
+		ns = 0
+	}
+	w.syncCount++
+	w.syncLastNs = ns
+	w.syncTotalNs += ns
+	if ns > w.syncMaxNs {
+		w.syncMaxNs = ns
+	}
 }
 func (w *WAL) validate(r walRecord) error {
 	if r.Type != "snapshot" && (r.Snapshot != nil || r.Retain) {
@@ -296,9 +368,12 @@ func (w *WAL) validate(r walRecord) error {
 	return nil
 }
 func (w *WAL) apply(r walRecord) {
+	w.lastRecordType = r.Type
 	if r.Hard != nil {
+		w.hardStateRecords++
 		w.state.HardState = *r.Hard
 	} else if r.Snapshot != nil {
+		w.snapshotRecords++
 		base, _ := w.boundary()
 		if r.Retain {
 			w.state.Entries = cloneEntries(w.state.Entries[r.Snapshot.LastIncludedIndex-base:])
@@ -307,6 +382,7 @@ func (w *WAL) apply(r walRecord) {
 		}
 		w.state.Snapshot = cloneSnapshot(r.Snapshot)
 	} else {
+		w.appendRecords++
 		base, _ := w.boundary()
 		w.state.Entries = append(w.state.Entries[:r.Entries[0].Index-base-1], cloneEntries(r.Entries)...)
 	}
@@ -333,11 +409,66 @@ func (w *WAL) persist(r walRecord) error {
 	if err := writeAll(w.file, frame); err != nil {
 		return w.poison(err)
 	}
+	syncStart := time.Now()
 	if err := w.file.Sync(); err != nil {
 		return w.poison(err)
 	}
+	w.recordSync(time.Since(syncStart))
 	w.apply(r)
 	return nil
+}
+
+// Inspect returns a read-only summary of WAL frames, boundaries, and sync metrics.
+func (w *WAL) Inspect() WALStats {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	walPath := filepath.Join(w.dir, "raft.wal")
+	var size int64
+	if info, err := os.Stat(walPath); err == nil {
+		size = info.Size()
+	}
+	var avgNs int64
+	if w.syncCount > 0 {
+		avgNs = w.syncTotalNs / int64(w.syncCount)
+	}
+	var firstIdx, lastIdx uint64
+	if len(w.state.Entries) > 0 {
+		firstIdx = w.state.Entries[0].Index
+		lastIdx = w.state.Entries[len(w.state.Entries)-1].Index
+	}
+	snapIdx, snapTerm := w.boundary()
+	var errMsg string
+	if w.failed != nil {
+		errMsg = w.failed.Error()
+	} else if w.closed {
+		errMsg = ErrClosed.Error()
+	}
+	return WALStats{
+		Dir:                   w.dir,
+		FilePath:              walPath,
+		FileSizeBytes:         size,
+		MagicHeader:           walMagic,
+		HardState:             w.state.HardState,
+		HasSnapshot:           w.state.Snapshot != nil,
+		SnapshotBoundaryIndex: snapIdx,
+		SnapshotBoundaryTerm:  snapTerm,
+		ActiveSuffixEntries:   len(w.state.Entries),
+		FirstSuffixIndex:      firstIdx,
+		LastSuffixIndex:       lastIdx,
+		HardStateRecords:      w.hardStateRecords,
+		AppendRecords:         w.appendRecords,
+		SnapshotRecords:       w.snapshotRecords,
+		CompactionsTotal:      w.compactionsTotal,
+		TrimmedTailBytes:      w.trimmedTailBytes,
+		LastRecordType:        w.lastRecordType,
+		SyncCount:             w.syncCount,
+		SyncLastNs:            w.syncLastNs,
+		SyncAvgNs:             avgNs,
+		SyncMaxNs:             w.syncMaxNs,
+		Poisoned:              w.failed != nil,
+		Closed:                w.closed,
+		Error:                 errMsg,
+	}
 }
 func (w *WAL) Recover() (Recovered, error) {
 	w.mu.Lock()

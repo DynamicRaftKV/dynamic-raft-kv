@@ -3,12 +3,18 @@ const $ = id => document.getElementById(id);
 let operation = 'PUT', busy = false, savedSnapshot = null, capturedAt = null;
 const history = [];
 const views = {
- cluster: ['Live cluster', 'Real node status, replicated data and dynamic membership.'],
+ cluster: ['Live cluster', 'Topology, node inspection, replication progress, and dynamic membership.'],
+ observability: ['Events & Traces', 'Live SSE Raft event stream and end-to-end PUT / GET / DELETE request lifecycle traces.'],
+ storage: ['Logs & WAL', 'Inspect committed/uncommitted Raft log entries, WAL frames, and snapshots.'],
+ faults: ['Fault Lab', 'Controlled node crash/restart and network fault injection experiments.'],
+ performance: ['Performance', 'Real measured commit, WAL, snapshot, election latencies, and workload probes.'],
+ verification: ['Verification', 'Automated live cluster invariant checks and downloadable verification reports.'],
  workspace: ['KV workspace', 'Write a key. Read it back. See your Go engine at work.'],
  snapshots: ['Snapshots', 'Capture your data, make a change, then restore the exact state.'],
  implementation: ['Implementation', 'A clear view of what is built, verified, and still ahead.'],
  architecture: ['Architecture', 'See the live demo path and how it fits the planned system.']
 };
+const clusterViews = new Set(['cluster', 'observability', 'storage', 'faults', 'performance', 'verification']);
 function showView(name) {
  if (!views[name]) name = 'workspace';
  document.querySelectorAll('.view').forEach(el => el.hidden = el.id !== 'view-' + name);
@@ -17,7 +23,8 @@ function showView(name) {
  historyReplace(name);
  const standalone = name === 'workspace' || name === 'snapshots';
  document.querySelector('.notice').hidden = !standalone;
- document.querySelector('.page-heading .pill').textContent = name === 'cluster' ? 'Durable cluster' : standalone ? 'Standalone mode' : 'Project overview';
+ document.querySelector('.page-heading .pill').textContent = clusterViews.has(name) ? 'Live showcase' : standalone ? 'Standalone mode' : 'Project overview';
+ window.dispatchEvent(new CustomEvent('raftkv:viewchange', { detail: { view: name } }));
 }
 function historyReplace(name) { window.history.replaceState(null, '', '#' + name); }
 document.querySelectorAll('[data-view]').forEach(el => el.addEventListener('click', () => showView(el.dataset.view)));
@@ -33,15 +40,20 @@ function toast(message, error = false) {
  const el = $('toast'); clearTimeout(toast.timer); el.textContent = message; el.classList.toggle('error', error); el.hidden = false;
  toast.timer = setTimeout(() => el.hidden = true, 5000);
 }
-async function request(path, data) {
+async function requestDetailed(path, data, extraHeaders = {}) {
  if (location.protocol === 'file:') throw new Error('Open http://127.0.0.1:8080/demo/ to use the Go engine. The HTML file cannot run commands on its own.');
  let response;
  try {
-  response = await fetch('/demo/api/' + path, { method: data === undefined ? 'GET' : 'POST', headers: data === undefined ? {} : { 'Content-Type':'application/json' }, body: data === undefined ? undefined : JSON.stringify(data), signal: AbortSignal.timeout(10000) });
+  const headers = data === undefined ? { ...extraHeaders } : { 'Content-Type': 'application/json', ...extraHeaders };
+  response = await fetch('/demo/api/' + path, { method: data === undefined ? 'GET' : 'POST', headers, body: data === undefined ? undefined : JSON.stringify(data), signal: AbortSignal.timeout(10000) });
  } catch (_) { throw new Error('The Go demo server is unavailable. Start it with --demo and keep its terminal running, then refresh this page.'); }
  const result = await response.json();
  if (!response.ok) throw new Error(result.error || 'Request failed');
- return result;
+ return { data: result, status: response.status, requestId: response.headers.get('X-Request-ID') || '' };
+}
+async function request(path, data, extraHeaders) {
+ const res = await requestDetailed(path, data, extraHeaders);
+ return res.data;
 }
 async function refresh() {
  try {
@@ -102,7 +114,8 @@ $('download').onclick = () => {
  const url=URL.createObjectURL(new Blob([JSON.stringify(savedSnapshot,null,2)],{type:'application/json'})), link=document.createElement('a');
  link.href=url; link.download='raftkv-snapshot-v1.json'; link.click(); setTimeout(() => URL.revokeObjectURL(url),1000);
 };
-showView(location.hash.slice(1));
+const initialHash = location.hash.replace(/^#/, '');
+showView(initialHash);
 if (location.protocol === 'file:') {
  $('connection').textContent = 'Open the server URL';
  $('connection').className = 'connection offline';
@@ -118,6 +131,12 @@ if (location.protocol === 'file:') {
  document.querySelectorAll('#run,#seed,#capture,#restore,#refresh').forEach(el => el.disabled = true);
 } else {
  refresh().catch(err => toast(err.message,true));
+ request('cluster/capabilities').then(caps => {
+  if (caps && caps.observability_sse) {
+   if ($('switch-to-cluster-btn')) $('switch-to-cluster-btn').hidden = false;
+   if (!initialHash) showView('cluster');
+  }
+ }).catch(() => {});
 }
 
 // Optional agent access shares the same read-back path as the visible table.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/state"
@@ -22,8 +23,42 @@ func TestDemoUsesRealEngineAndRestores(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	call("GET", "/demo/", "", 200)
-	call("GET", "/demo/style.css", "", 200)
-	call("GET", "/demo/app.js", "", 200)
+	for _, asset := range []string{
+		"/demo/style.css",
+		"/demo/cluster.css",
+		"/demo/showcase.css",
+		"/demo/app.js",
+		"/demo/cluster-model.js",
+		"/demo/cluster.js",
+		"/demo/demonstrations.js",
+		"/demo/topology.js",
+		"/demo/observability-ui.js",
+		"/demo/lab-ui.js",
+	} {
+		call("GET", asset, "", 200)
+	}
+	html := string(call("GET", "/demo/", "", 200))
+	for _, marker := range []string{
+		"auto-membership",
+		"cluster-topology-svg",
+		"topo-alert-banner",
+		"topo-msg-counters",
+		"live-put-journey",
+		"journey-pipeline",
+		"node-inspector",
+		"replication-bars",
+		"sse-feed",
+		"trace-waterfall",
+		"log-table-body",
+		"wal-details",
+		"fault-process-list",
+		"perf-node-table",
+		"verify-run-all",
+	} {
+		if !strings.Contains(html, marker) {
+			t.Fatalf("index.html missing required showcase element %q", marker)
+		}
+	}
 	call("POST", "/demo/api/command", `{"op":"PUT","key":"demo","value":"before"}`, 200)
 	snapshot := call("GET", "/demo/api/snapshot", "", 200)
 	call("POST", "/demo/api/command", `{"op":"PUT","key":"demo","value":"after"}`, 200)

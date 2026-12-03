@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // MaxSnapshotBytes bounds one in-memory snapshot and its WAL record encoding.
@@ -78,7 +79,12 @@ func (w *WAL) Compact(through uint64) error {
 		return w.poison(err)
 	}
 	defer os.Remove(name)
-	defer f.Close()
+	newClosed := false
+	defer func() {
+		if !newClosed {
+			_ = f.Close()
+		}
+	}()
 	checkpoint := &WAL{file: f}
 	if err = writeAll(f, []byte(walMagic)); err == nil {
 		err = checkpoint.persist(walRecord{Type: "hard_state", Hard: &w.state.HardState})
@@ -99,6 +105,20 @@ func (w *WAL) Compact(through uint64) error {
 	if w.checkpointHook != nil {
 		w.checkpointHook("before_rename")
 	}
+	if runtime.GOOS == "windows" {
+		// Windows cannot rename over or from an open file handle.
+		newClosed = true
+		if err = f.Close(); err != nil {
+			return w.poison(err)
+		}
+		old := w.file
+		w.file = nil
+		if old != nil {
+			if err = old.Close(); err != nil {
+				return w.poison(err)
+			}
+		}
+	}
 	if err = ops.rename(name, filepath.Join(w.dir, "raft.wal")); err != nil {
 		return w.poison(err)
 	}
@@ -118,8 +138,23 @@ func (w *WAL) Compact(through uint64) error {
 	}
 	old := w.file
 	w.file = replacement
-	if err = old.Close(); err != nil {
-		return w.poison(err)
+	if old != nil {
+		if err = old.Close(); err != nil {
+			return w.poison(err)
+		}
+	}
+	w.compactionsTotal++
+	w.hardStateRecords = 1
+	w.snapshotRecords = 1
+	w.appendRecords = uint64(len(w.state.Entries))
+	w.lastRecordType = "compact"
+	w.syncCount += checkpoint.syncCount
+	w.syncTotalNs += checkpoint.syncTotalNs
+	if checkpoint.syncCount > 0 {
+		w.syncLastNs = checkpoint.syncLastNs
+		if checkpoint.syncMaxNs > w.syncMaxNs {
+			w.syncMaxNs = checkpoint.syncMaxNs
+		}
 	}
 	return nil
 }

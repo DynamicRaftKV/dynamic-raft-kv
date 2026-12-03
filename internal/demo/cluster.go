@@ -2,13 +2,13 @@ package demo
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/raft"
@@ -22,10 +22,28 @@ func NewClusterHandler(sm state.StateMachine, peers []raft.Peer, managers ...*Lo
 	if len(managers) > 0 {
 		manager = managers[0]
 	}
+	return NewClusterConsole(context.Background(), sm, peers, manager, false)
+}
+
+// NewClusterConsole creates the demo cluster HTTP handler with lifecycle-bound
+// SSE event aggregation and read-only log/WAL/trace endpoints.
+func NewClusterConsole(ctx context.Context, sm state.StateMachine, peers []raft.Peer, manager *LocalNodes, autoWatch ...bool) http.Handler {
+	return ClusterConsole(ctx, sm, peers, manager, len(autoWatch) == 0 || autoWatch[0], false)
+}
+
+func ClusterConsole(ctx context.Context, sm state.StateMachine, peers []raft.Peer, manager *LocalNodes, watch, faults bool) http.Handler {
 	allPeers := func() []raft.Peer {
 		out := append([]raft.Peer(nil), peers...)
 		if manager != nil {
-			out = append(out, manager.Peers()...)
+			configured := map[string]bool{}
+			for _, p := range peers {
+				configured[p.ID] = true
+			}
+			for _, p := range manager.Peers() {
+				if !configured[p.ID] {
+					out = append(out, p)
+				}
+			}
 		}
 		return out
 	}
@@ -39,71 +57,36 @@ func NewClusterHandler(sm state.StateMachine, peers []raft.Peer, managers ...*Lo
 	}
 	client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	statusClient := &http.Client{Timeout: 700 * time.Millisecond, CheckRedirect: client.CheckRedirect}
+	obs := newClusterObservability(ctx, allPeers, lookup, client)
+	if watch {
+		obs.ensureWatchers()
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/", NewHandler(sm))
 	if manager != nil {
 		manager.routes(mux)
 	}
+	obs.routes(mux)
+	if faults {
+		registerFaultRoutes(mux, client, allPeers)
+	}
+	registerMembershipTransitionRoutes(mux, client, statusClient, allPeers, lookup, manager, obs)
 	mux.HandleFunc("GET /demo/api/cluster/capabilities", func(w http.ResponseWriter, r *http.Request) {
-		data, _ := json.Marshal(map[string]bool{"local_processes": manager != nil})
+		data, _ := json.Marshal(map[string]bool{
+			"local_processes":        manager != nil,
+			"observability_sse":      true,
+			"log_wal_inspection":     true,
+			"request_tracing":        true,
+			"membership_transitions": true,
+			"fault_injection":        faults,
+			"verification_suite":     false,
+			"benchmark_runner":       false,
+		})
 		reply(w, 200, data)
 	})
 	mux.HandleFunc("GET /demo/api/cluster/status", func(w http.ResponseWriter, r *http.Request) {
-		type row struct {
-			Peer        raft.Peer         `json:"peer"`
-			Status      *raft.NodeStatus  `json:"status,omitempty"`
-			Error       string            `json:"error,omitempty"`
-			Diagnostics *raft.Diagnostics `json:"diagnostics,omitempty"`
-			Managed     bool              `json:"managed"`
-		}
-		peers := allPeers()
-		managed := map[string]bool{}
-		if manager != nil {
-			for _, p := range manager.Peers() {
-				managed[p.ID] = true
-			}
-		}
-		probe := func(p raft.Peer) row {
-			item := row{Peer: p, Managed: managed[p.ID]}
-			req, _ := http.NewRequestWithContext(r.Context(), "GET", strings.TrimRight(p.HTTPAddress, "/")+"/cluster/status", nil)
-			if req == nil {
-				item.Error = "Invalid configured address"
-				return item
-			}
-			resp, err := statusClient.Do(req)
-			if err != nil {
-				item.Error = "Offline or unreachable"
-			} else {
-				var status raft.NodeStatus
-				if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&status) != nil {
-					item.Error = "Status unavailable"
-				} else {
-					item.Status = &status
-				}
-				resp.Body.Close()
-				if item.Status != nil {
-					probe, _ := http.NewRequestWithContext(r.Context(), "GET", strings.TrimRight(p.HTTPAddress, "/")+"/debug/raft", nil)
-					if probe != nil {
-						if result, e := statusClient.Do(probe); e == nil {
-							var d raft.Diagnostics
-							if result.StatusCode == 200 && json.NewDecoder(io.LimitReader(result.Body, 1<<20)).Decode(&d) == nil {
-								item.Diagnostics = &d
-							}
-							result.Body.Close()
-						}
-					}
-				}
-			}
-			return item
-		}
-		rows := make([]row, len(peers))
-		var wg sync.WaitGroup
-		slots := make(chan struct{}, 8)
-		for i, p := range peers {
-			wg.Add(1)
-			go func() { defer wg.Done(); slots <- struct{}{}; defer func() { <-slots }(); rows[i] = probe(p) }()
-		}
-		wg.Wait()
+		obs.ensureWatchers()
+		rows := probeCluster(r.Context(), statusClient, allPeers, manager)
 		data, _ := json.Marshal(rows)
 		reply(w, 200, data)
 	})
@@ -164,21 +147,45 @@ func NewClusterHandler(sm state.StateMachine, peers []raft.Peer, managers ...*Lo
 			fail(w, 400, err)
 			return
 		}
+		reqID := resolveDemoRequestID(r.Header.Get("X-Request-ID"))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Request-ID", reqID)
+		w.Header().Set("X-Request-ID", reqID)
+		isKV := command.Operation == "PUT" || command.Operation == "GET" || command.Operation == "DELETE"
+		if isKV {
+			obs.traces.BeginRequest(reqID, command.Operation, command.Key, time.Now().UTC())
+		}
 		resp, err := client.Do(req)
 		if err != nil {
-			fail(w, 503, fmt.Errorf("node unavailable; outcome may be unknown, refresh status"))
+			msg := "node unavailable; outcome may be unknown, refresh status"
+			if isKV {
+				obs.traces.EndRequest(reqID, 503, "", msg, time.Now().UTC())
+			}
+			fail(w, 503, fmt.Errorf("%s", msg))
 			return
 		}
 		defer resp.Body.Close()
+		if upstreamReqID := resp.Header.Get("X-Request-ID"); upstreamReqID != "" {
+			w.Header().Set("X-Request-ID", upstreamReqID)
+		}
 		if resp.StatusCode == 307 {
-			fail(w, 409, fmt.Errorf("leader changed; refresh and submit to the current leader"))
+			msg := "leader changed; refresh and submit to the current leader"
+			if isKV {
+				obs.traces.EndRequest(reqID, 409, resp.Header.Get("Location"), msg, time.Now().UTC())
+			}
+			fail(w, 409, fmt.Errorf("%s", msg))
 			return
 		}
 		result, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 		if err != nil {
+			if isKV {
+				obs.traces.EndRequest(reqID, 502, "", err.Error(), time.Now().UTC())
+			}
 			fail(w, 502, err)
 			return
+		}
+		if isKV {
+			obs.traces.EndRequest(reqID, resp.StatusCode, "", "", time.Now().UTC())
 		}
 		reply(w, resp.StatusCode, result)
 	})

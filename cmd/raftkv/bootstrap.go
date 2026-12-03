@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 
 	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/raft"
@@ -99,6 +100,9 @@ func bindBootstrap(dir, id string, peers []raft.Peer) error {
 	}
 	if err := f.Sync(); err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		return nil
 	}
 	parent, err := os.Open(dir)
 	if err != nil {

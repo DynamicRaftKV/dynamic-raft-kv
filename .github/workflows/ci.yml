@@ -20,11 +20,16 @@ jobs:
       - name: Disposable console acceptance
         timeout-minutes: 5
         run: python3 scripts/console-acceptance.py --output console-acceptance.json
+      - name: Supervised seed crash, membership and recovery acceptance
+        timeout-minutes: 5
+        run: python3 scripts/console-acceptance.py --supervised --output supervised-acceptance.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: console-acceptance
-          path: console-acceptance.json
+          path: |
+            console-acceptance.json
+            supervised-acceptance.json
       - name: Local distributed evaluation smoke
         run: python3 scripts/evaluate-cluster.py --pairs 20 --output evaluation.json
       - uses: actions/upload-artifact@v4
