@@ -328,7 +328,18 @@
    return { evidence: `Verified RAFTKV01 header & healthy unpoisoned WAL on ${wals.length} nodes.` };
   });
 
-  await add('6. Backend Verification Suite (Phase 6)', async () => {
+  await add('6. Storage & Durability Verification Suite (Phase 5)', async () => {
+   if (!capabilities.storage_verification) {
+    return { status: 'SKIP', evidence: 'Backend storage verification endpoint disabled.' };
+   }
+   const rep = await request('cluster/storage/verify', {});
+   if (rep.overall !== 'PASSED' || rep.passed_count !== rep.total_count) {
+    throw new Error(`Storage suite failed: ${rep.passed_count}/${rep.total_count}`);
+   }
+   return { evidence: `Passed ${rep.passed_count}/${rep.total_count} isolated WAL/partial-write/corruption/snapshot/compaction/crash checks in ${rep.duration_ms} ms.` };
+  });
+
+  await add('7. Backend Simulation Suite (Phase 6)', async () => {
    if (!capabilities.verification_suite) {
     return { status: 'SKIP', evidence: 'Backend simulator/storage suite endpoint activates in Phase 6.' };
    }

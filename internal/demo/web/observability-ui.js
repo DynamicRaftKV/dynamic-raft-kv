@@ -460,6 +460,14 @@
    const tbody = $('log-table-body');
    const badge = $('log-summary-badge');
    if (badge) badge.textContent = `${logRes.node_id} · Base ${logRes.base_index} · Last ${logRes.last_index} · Commit ${logRes.commit_index} · Applied ${logRes.last_applied}`;
+   if ($('storage-commit-split')) {
+    const baseIdx = logRes.base_index || 0;
+    const commitIdx = logRes.commit_index || 0;
+    const lastIdx = logRes.last_index || 0;
+    const committedSuffix = Math.max(0, Math.min(commitIdx, lastIdx) - baseIdx);
+    const uncommittedTail = Math.max(0, lastIdx - commitIdx);
+    $('storage-commit-split').textContent = `Compacted in snapshot: 1..${baseIdx} · Committed WAL suffix: ${committedSuffix} · Uncommitted tail: ${uncommittedTail} (${uncommittedTail === 0 ? 'all suffix entries committed' : 'pending quorum commit'})`;
+   }
    if (tbody) {
     tbody.replaceChildren();
     const rows = (logRes.entries || []).filter(e => !kindF || e.kind === kindF);
@@ -536,6 +544,34 @@
  $('storage-refresh')?.addEventListener('click', () => refreshStorageInspector());
  $('storage-node-select')?.addEventListener('change', () => refreshStorageInspector());
  $('log-filter-kind')?.addEventListener('change', () => refreshStorageInspector());
+ $('storage-verify-btn')?.addEventListener('click', async () => {
+  const btn = $('storage-verify-btn'), tag = $('storage-verify-status'), box = $('storage-verify-results');
+  if (!btn || !box) return;
+  btn.disabled = true;
+  if (tag) { tag.textContent = 'Running…'; tag.className = 'status-tag'; }
+  try {
+   const rep = await request('cluster/storage/verify', {});
+   box.replaceChildren();
+   for (const c of (rep.checks || [])) {
+    const row = document.createElement('div'); row.className = 'verify-row';
+    row.append(
+     clusterText('strong', c.name),
+     clusterText('span', c.passed ? 'PASS' : 'FAIL', 'badge ' + (c.passed ? 'ok' : 'err')),
+     clusterText('span', `${c.duration_ms} ms`, 'mono subdued'),
+     clusterText('span', c.passed ? c.evidence : (c.error || 'Failed'), 'subdued')
+    );
+    box.append(row);
+   }
+   if (tag) {
+    tag.textContent = `${rep.overall} (${rep.passed_count}/${rep.total_count} · ${rep.duration_ms} ms)`;
+    tag.className = 'status-tag ' + (rep.overall === 'PASSED' ? 'passed' : 'failed');
+   }
+   toast(`Storage verification ${rep.overall}: ${rep.passed_count}/${rep.total_count} checks passed.`);
+  } catch (err) {
+   if (tag) { tag.textContent = 'Failed'; tag.className = 'status-tag failed'; }
+   toast(err.message, true);
+  } finally { btn.disabled = false; }
+ });
 
  window.addEventListener('raftkv:clusterupdate', ev => syncNodeSelectors(ev.detail?.rows || []));
  window.addEventListener('raftkv:viewchange', ev => {

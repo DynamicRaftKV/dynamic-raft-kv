@@ -409,6 +409,7 @@
             <div class="card-heading">
               <h2>Raft log explorer</h2><span id="log-summary-badge" class="status-tag">—</span>
             </div>
+            <p class="cluster-help" id="storage-commit-split" style="padding:10px 22px;border-bottom:1px solid #edf0f4;margin:0">Select a node to inspect snapshot-compacted prefix, committed suffix, and uncommitted entries.</p>
             <div class="log-table-wrap">
               <table>
                 <thead>
@@ -455,6 +456,14 @@
               </div>
             </section>
           </div>
+
+          <section class="card spaced" id="storage-verify-card">
+            <div class="card-heading">
+              <div><h2>Phase 5 — Storage &amp; durability verification</h2><span class="subdued">Runs real WAL persistence, partial-write trim, CRC corruption, snapshot, compaction, crash, and uncommitted-entry isolation checks in a disposable temp directory.</span></div>
+              <div class="inline-actions"><span id="storage-verify-status" class="status-tag">Ready</span><button class="button primary" id="storage-verify-btn" type="button">Run durability suite</button></div>
+            </div>
+            <div id="storage-verify-results"><div class="verify-row"><strong>Ready</strong><span class="badge">PENDING</span><span>—</span><span class="subdued">Click "Run durability suite" to execute all 9 backend storage &amp; crash-recovery proofs without touching live cluster data.</span></div></div>
+          </section>
         </section>
 
         <!-- VIEW: FAULT LAB (Module 7) -->

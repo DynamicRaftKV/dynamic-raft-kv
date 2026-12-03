@@ -27,13 +27,10 @@ func TestDemoUsesRealEngineAndRestores(t *testing.T) {
 		"/demo/style.css",
 		"/demo/cluster.css",
 		"/demo/showcase.css",
-		"/demo/process.css",
 		"/demo/app.js",
 		"/demo/cluster-model.js",
 		"/demo/cluster.js",
 		"/demo/demonstrations.js",
-		"/demo/process-model.js",
-		"/demo/process.js",
 		"/demo/topology.js",
 		"/demo/observability-ui.js",
 		"/demo/lab-ui.js",
@@ -53,11 +50,12 @@ func TestDemoUsesRealEngineAndRestores(t *testing.T) {
 		"sse-feed",
 		"trace-waterfall",
 		"log-table-body",
+		"storage-commit-split",
+		"storage-verify-btn",
 		"wal-details",
 		"fault-process-list",
 		"perf-node-table",
 		"verify-run-all",
-		"process-diagram",
 	} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("index.html missing required showcase element %q", marker)
