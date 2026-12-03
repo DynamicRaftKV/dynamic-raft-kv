@@ -377,8 +377,8 @@
     fill: fillColor,
     stroke: color,
     'stroke-width': selected ? 3 : 2.5,
-    'stroke-dasharray': node.state === 'offline' || node.state === 'not_member' ? '5 4' : node.state === 'learner' ? '3 2.5' : 'none',
-    opacity: node.state === 'offline' ? 0.65 : 1
+    'stroke-dasharray': node.state === 'offline' || node.state === 'not_member' || node.state === 'retired' ? '5 4' : node.state === 'learner' ? '3 2.5' : 'none',
+    opacity: node.state === 'offline' || node.state === 'retired' ? 0.65 : 1
    }));
 
    if (node.isLeader) {
@@ -392,7 +392,7 @@
    label.textContent = node.id.length > 10 ? node.id.slice(0, 9) + '…' : node.id;
 
    const sub = svgEl('text', { y: 12, 'text-anchor': 'middle', fill: color, 'font-size': 9.5, 'font-weight': 700, 'letter-spacing': '0.4px' });
-   sub.textContent = node.state === 'not_member' ? 'UNADMITTED' : node.state === 'learner' ? 'LEARNER' : node.state.toUpperCase();
+   sub.textContent = node.state === 'not_member' ? 'UNADMITTED' : node.state === 'retired' ? 'RETIRED' : node.state === 'learner' ? 'LEARNER' : node.state.toUpperCase();
 
    // Live telemetry pill below node showing Term, Log Index, Commit Index, Applied Index (#5)
    const pill = svgEl('rect', { x: -64, y: 34, width: 128, height: 22, rx: 5, fill: '#0d1726', stroke: node.state === 'offline' ? '#334155' : '#293b56', 'stroke-width': 1 });
