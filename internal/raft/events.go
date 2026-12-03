@@ -68,8 +68,19 @@ type EventBusStats struct {
 
 type eventSubscriber struct {
 	id      uint64
+	mu      sync.Mutex
+	closed  bool
 	ch      chan Event
 	dropped atomic.Uint64
+}
+
+func (s *eventSubscriber) close() {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		close(s.ch)
+	}
+	s.mu.Unlock()
 }
 
 // EventSubscription represents an active live stream consumer.
@@ -194,22 +205,30 @@ func (b *EventBus) publish(ev Event) {
 	b.mu.Unlock()
 
 	for _, sub := range subs {
-		select {
-		case sub.ch <- ev:
-		default:
-			sub.dropped.Add(1)
-			b.subscriberDropped.Add(1)
+		sub.mu.Lock()
+		if !sub.closed {
+			select {
+			case sub.ch <- ev:
+			default:
+				sub.dropped.Add(1)
+				b.subscriberDropped.Add(1)
+			}
 		}
+		sub.mu.Unlock()
 	}
 }
 
 func (b *EventBus) closeSubscribers() {
 	b.mu.Lock()
+	subs := make([]*eventSubscriber, 0, len(b.subs))
 	for id, sub := range b.subs {
-		close(sub.ch)
+		subs = append(subs, sub)
 		delete(b.subs, id)
 	}
 	b.mu.Unlock()
+	for _, sub := range subs {
+		sub.close()
+	}
 }
 
 // Flush waits until all previously emitted events have been assigned IDs and
@@ -329,11 +348,14 @@ func (b *EventBus) Subscribe(lastEventID uint64, bufSize int) (replay []Event, g
 		Cancel: func() {
 			cancelOnce.Do(func() {
 				b.mu.Lock()
-				if cur, ok := b.subs[id]; ok {
+				cur, ok := b.subs[id]
+				if ok {
 					delete(b.subs, id)
-					close(cur.ch)
 				}
 				b.mu.Unlock()
+				if ok {
+					cur.close()
+				}
 			})
 		},
 	}

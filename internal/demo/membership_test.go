@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,11 +49,18 @@ func TestMembershipTransitionGuardsAndValidation(t *testing.T) {
 		RetiredIDs: []string{"old-retired"},
 	}
 
+	var stateMu sync.RWMutex
 	var learnerStatus raft.NodeStatus
 	var offline3 bool
 	srvHandler := func(id string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if id == "node3" && offline3 {
+			stateMu.RLock()
+			off3 := offline3
+			ls := leaderStatus
+			ld := leaderDiag
+			lns := learnerStatus
+			stateMu.RUnlock()
+			if id == "node3" && off3 {
 				http.Error(w, "down", http.StatusServiceUnavailable)
 				return
 			}
@@ -60,14 +68,14 @@ func TestMembershipTransitionGuardsAndValidation(t *testing.T) {
 			switch r.URL.Path {
 			case "/cluster/status":
 				if id == "node1" {
-					_ = json.NewEncoder(w).Encode(leaderStatus)
+					_ = json.NewEncoder(w).Encode(ls)
 				} else if id == "learner1" {
-					_ = json.NewEncoder(w).Encode(learnerStatus)
+					_ = json.NewEncoder(w).Encode(lns)
 				} else {
-					_ = json.NewEncoder(w).Encode(raft.NodeStatus{ID: id, Role: raft.Follower, Term: 3, LeaderID: "node1", Peers: leaderStatus.Peers})
+					_ = json.NewEncoder(w).Encode(raft.NodeStatus{ID: id, Role: raft.Follower, Term: 3, LeaderID: "node1", Peers: ls.Peers})
 				}
 			case "/debug/raft":
-				_ = json.NewEncoder(w).Encode(leaderDiag)
+				_ = json.NewEncoder(w).Encode(ld)
 			default:
 				http.NotFound(w, r)
 			}
@@ -118,13 +126,17 @@ func TestMembershipTransitionGuardsAndValidation(t *testing.T) {
 		t.Fatalf("expected catch-up promotion guard, got %d %s", w.Code, w.Body.String())
 	}
 	// Reject voter removal that would drop surviving voters below quorum when node3 is offline.
+	stateMu.Lock()
 	offline3 = true
+	stateMu.Unlock()
 	if w := callTransition(`{"action":"remove","member":"node2"}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "unsafe removal") {
 		t.Fatalf("expected quorum-viability removal guard, got %d %s", w.Code, w.Body.String())
 	}
 	// Reject overlapping transition when membership_pending=true.
+	stateMu.Lock()
 	offline3 = false
 	leaderStatus.MembershipPending = true
+	stateMu.Unlock()
 	if w := callTransition(`{"action":"join","member":"dead-new"}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "already in progress") {
 		t.Fatalf("expected membership_pending guard, got %d %s", w.Code, w.Body.String())
 	}

@@ -3,6 +3,7 @@ package raft
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -178,5 +179,49 @@ func TestEventBusNonBlockingOnFullIngest(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Emit blocked on saturated bus")
+	}
+}
+
+func TestEventBusConcurrentSubscribeCancelClose(t *testing.T) {
+	for iter := 0; iter < 5; iter++ {
+		bus := NewEventBus(64)
+		var wg sync.WaitGroup
+		stopEmit := make(chan struct{})
+		for g := 0; g < 3; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stopEmit:
+						return
+					default:
+						bus.Emit(Event{NodeID: "n1", Type: "tick", Category: "rpc"})
+					}
+				}
+			}()
+		}
+		var subWG sync.WaitGroup
+		for s := 0; s < 6; s++ {
+			subWG.Add(1)
+			go func() {
+				defer subWG.Done()
+				for k := 0; k < 25; k++ {
+					_, _, _, sub := bus.Subscribe(0, 8)
+					drainDone := make(chan struct{})
+					go func() {
+						defer close(drainDone)
+						for range sub.Events {
+						}
+					}()
+					sub.Cancel()
+					<-drainDone
+				}
+			}()
+		}
+		subWG.Wait()
+		close(stopEmit)
+		wg.Wait()
+		bus.Close()
 	}
 }
