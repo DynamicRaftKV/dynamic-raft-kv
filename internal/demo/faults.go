@@ -2,15 +2,18 @@ package demo
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/raft"
-	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/transport"
 	"io"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
+
+	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/raft"
+	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/transport"
 )
 
 func faultInput(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -31,6 +34,10 @@ func faultInput(w http.ResponseWriter, r *http.Request, v any) bool {
 func NodeFaultHandler(next http.Handler, f *transport.Faults) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", next)
+	mux.HandleFunc("GET /debug/raft/faults", func(w http.ResponseWriter, r *http.Request) {
+		data, _ := json.Marshal(f.Active())
+		reply(w, 200, data)
+	})
 	mux.HandleFunc("POST /debug/raft/faults", func(w http.ResponseWriter, r *http.Request) {
 		var rule transport.FaultRule
 		if !faultInput(w, r, &rule) {
@@ -45,7 +52,50 @@ func NodeFaultHandler(next http.Handler, f *transport.Faults) http.Handler {
 	return http.NewCrossOriginProtection().Handler(mux)
 }
 
-func registerFaultRoutes(mux *http.ServeMux, client *http.Client, peers func() []raft.Peer) {
+func attachClusterFaults(ctx context.Context, client *http.Client, rows []clusterStatusRow) {
+	var wg sync.WaitGroup
+	for i := range rows {
+		if rows[i].Status == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(rows[idx].Peer.HTTPAddress, "/")+"/debug/raft/faults", nil)
+			if err != nil {
+				return
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				return
+			}
+			defer resp.Body.Close()
+			var fs transport.FaultStatus
+			if resp.StatusCode == 200 && json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&fs) == nil && fs.Active {
+				rows[idx].Fault = &fs
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func registerFaultRoutes(mux *http.ServeMux, client *http.Client, statusClient *http.Client, peers func() []raft.Peer) {
+	mux.HandleFunc("GET /demo/api/cluster/faults", func(w http.ResponseWriter, r *http.Request) {
+		list := peers()
+		rows := make([]clusterStatusRow, len(list))
+		for i, p := range list {
+			rows[i] = clusterStatusRow{Peer: p, Status: &raft.NodeStatus{ID: p.ID}}
+		}
+		attachClusterFaults(r.Context(), statusClient, rows)
+		active := make(map[string]transport.FaultStatus)
+		for _, row := range rows {
+			if row.Fault != nil && row.Fault.Active {
+				active[row.Peer.ID] = *row.Fault
+			}
+		}
+		data, _ := json.Marshal(map[string]any{"faults": active})
+		reply(w, 200, data)
+	})
 	mux.HandleFunc("POST /demo/api/cluster/faults", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Node string `json:"node"`

@@ -21,6 +21,17 @@ type FaultRule struct {
 	Drop   int    `json:"drop_percent,omitempty"`
 }
 
+// FaultStatus reports the currently active fault experiment on a node.
+type FaultStatus struct {
+	Active      bool   `json:"active"`
+	Action      string `json:"action,omitempty"`
+	Peer        string `json:"peer,omitempty"`
+	DelayMS     int    `json:"delay_ms,omitempty"`
+	JitterMS    int    `json:"jitter_ms,omitempty"`
+	DropPercent int    `json:"drop_percent,omitempty"`
+	RemainingMS int64  `json:"remaining_ms,omitempty"`
+}
+
 type Faults struct {
 	Client  raft.Transport
 	Server  raft.RPCHandler
@@ -28,6 +39,29 @@ type Faults struct {
 	rule    FaultRule
 	expires time.Time
 	changed chan struct{}
+}
+
+// Active returns a snapshot of the node's active fault rule, if any.
+func (f *Faults) Active() FaultStatus {
+	if f == nil {
+		return FaultStatus{}
+	}
+	f.mu.Lock()
+	r := f.rule
+	remaining := time.Until(f.expires)
+	f.mu.Unlock()
+	if remaining <= 0 || r.Action == "" || r.Action == "heal" {
+		return FaultStatus{}
+	}
+	return FaultStatus{
+		Active:      true,
+		Action:      r.Action,
+		Peer:        r.Peer,
+		DelayMS:     r.Delay,
+		JitterMS:    r.Jitter,
+		DropPercent: r.Drop,
+		RemainingMS: remaining.Milliseconds(),
+	}
 }
 
 func (f *Faults) Configure(r FaultRule) error {

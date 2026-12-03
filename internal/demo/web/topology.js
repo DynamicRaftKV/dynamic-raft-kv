@@ -15,6 +15,7 @@
   follower: '#38bdf8',
   candidate: '#f59e0b',
   learner: '#a78bfa',
+  partitioned: '#f97316',
   offline: '#64748b',
   not_member: '#ef4444',
   retired: '#94a3b8'
@@ -273,7 +274,8 @@
     }
    } else if (s.quorumLost) {
     level = 'err';
-    label = `QUORUM LOST · Leader ${s.leader.peer.id} (T${s.leader.status.term}) has ${s.available}/${s.required} voters — writes & linearizable reads blocked`;
+    const partNote = s.partitioned?.length ? ` · ${s.partitioned.length} partitioned (${s.partitioned.join(', ')})` : '';
+    label = `QUORUM LOST · Leader ${s.leader.peer.id} (T${s.leader.status.term}) has ${s.available}/${s.required} communicating voters${partNote} — writes & reads blocked`;
     tagText = `Quorum lost (${s.available}/${s.required})`;
     tagCls = 'status-tag failed';
     stroke = '#dc2626';
@@ -283,9 +285,16 @@
     tagText = `Changing membership · T${s.leader.status.term}`;
     tagCls = 'status-tag draft';
     stroke = '#d97706';
+   } else if (s.partitioned?.length || s.activeFaults?.length) {
+    level = 'warn';
+    const pNames = s.partitioned?.length ? `${s.partitioned.length} partitioned (${s.partitioned.join(', ')})` : `${s.activeFaults.length} shaped fault`;
+    label = `DEGRADED / PARTITIONED · Leader ${s.leader.peer.id} · Term ${s.leader.status.term} (${s.available}/${s.required} communicating · ${pNames})`;
+    tagText = `Leader: ${s.leader.peer.id} (${s.available}/${s.required} · fault active)`;
+    tagCls = 'status-tag draft';
+    stroke = '#f97316';
    } else {
     level = 'ok';
-    label = `HEALTHY QUORUM · Leader ${s.leader.peer.id} · Term ${s.leader.status.term} (${s.available}/${s.required} voters online)`;
+    label = `HEALTHY QUORUM · Leader ${s.leader.peer.id} · Term ${s.leader.status.term} (${s.available}/${s.required} voters communicating)`;
     tagText = `Leader: ${s.leader.peer.id} (${s.available}/${s.required} quorum)`;
     tagCls = 'status-tag passed';
     stroke = '#16a34a';
@@ -353,6 +362,26 @@
    }));
   }
 
+  for (const fl of (model.faultLinks || [])) {
+   const a = byId.get(fl.from), b = byId.get(fl.to);
+   if (!a || !b) continue;
+   const g = curveGeometry(a, b, -18);
+   const fColor = fl.action === 'partition' ? '#ef4444' : '#f97316';
+   layers.links.append(svgEl('path', {
+    d: `M ${g.x1.toFixed(1)},${g.y1.toFixed(1)} Q ${g.cx.toFixed(1)},${g.cy.toFixed(1)} ${g.x2.toFixed(1)},${g.y2.toFixed(1)}`,
+    fill: 'none', stroke: fColor, 'stroke-width': 2.5, 'stroke-dasharray': '5 3'
+   }));
+   const mid = pointOnCurve(g, 0.5);
+   const pillTxt = fl.action === 'partition'
+    ? '✕ PART'
+    : `${fl.delayMs ? fl.delayMs + 'ms ' : ''}${fl.dropPercent ? fl.dropPercent + '%' : ''}`.trim() || 'SHAPE';
+   const w = Math.max(46, pillTxt.length * 6.4 + 10);
+   layers.links.append(svgEl('rect', { x: mid.x - w / 2, y: mid.y - 9, width: w, height: 18, rx: 4, fill: '#2b1708', stroke: fColor, 'stroke-width': 1 }));
+   const lt = svgEl('text', { x: mid.x, y: mid.y + 3.2, 'text-anchor': 'middle', fill: '#fed7aa', 'font-size': 9, 'font-weight': 700, class: 'mono' });
+   lt.textContent = pillTxt;
+   layers.links.append(lt);
+  }
+
   for (const node of model.nodes) {
    const g = svgEl('g', { transform: `translate(${node.x},${node.y})`, style: 'cursor:pointer', 'data-node-id': node.id });
    const color = roleColors[node.state] || '#64748b';
@@ -361,6 +390,9 @@
    if (node.state === 'leader') {
     g.append(svgEl('circle', { r: 38, fill: 'none', stroke: '#22c55e', 'stroke-width': 1.8, class: 'topo-leader-aura' }));
    }
+   if (node.state === 'partitioned') {
+    g.append(svgEl('circle', { r: 36, fill: 'none', stroke: '#f97316', 'stroke-width': 2.2, 'stroke-dasharray': '7 4' }));
+   }
    if (node.state === 'candidate') {
     g.append(svgEl('circle', { r: 33, fill: 'none', stroke: '#fbbf24', 'stroke-width': 2.2, class: 'topo-candidate-pulse' }));
    }
@@ -368,7 +400,7 @@
     g.append(svgEl('circle', { r: 34, fill: 'none', stroke: '#fbbf24', 'stroke-width': 2, 'stroke-dasharray': '4 3' }));
    }
 
-   const fillColor = node.state === 'offline' ? '#0f172a' : node.isLeader ? '#132a24' : '#16243a';
+   const fillColor = node.state === 'offline' ? '#0f172a' : node.state === 'partitioned' ? '#2b1708' : node.isLeader ? '#132a24' : '#16243a';
    if (selected) {
     g.append(svgEl('circle', { r: 34.5, fill: 'none', stroke: '#f8fafc', 'stroke-width': 1.8, 'stroke-dasharray': '5 3', opacity: 0.9 }));
    }
@@ -377,7 +409,7 @@
     fill: fillColor,
     stroke: color,
     'stroke-width': selected ? 3 : 2.5,
-    'stroke-dasharray': node.state === 'offline' || node.state === 'not_member' || node.state === 'retired' ? '5 4' : node.state === 'learner' ? '3 2.5' : 'none',
+    'stroke-dasharray': node.state === 'offline' || node.state === 'not_member' || node.state === 'retired' || node.state === 'partitioned' ? '5 4' : node.state === 'learner' ? '3 2.5' : 'none',
     opacity: node.state === 'offline' || node.state === 'retired' ? 0.65 : 1
    }));
 
@@ -392,7 +424,7 @@
    label.textContent = node.id.length > 10 ? node.id.slice(0, 9) + '…' : node.id;
 
    const sub = svgEl('text', { y: 12, 'text-anchor': 'middle', fill: color, 'font-size': 9.5, 'font-weight': 700, 'letter-spacing': '0.4px' });
-   sub.textContent = node.state === 'not_member' ? 'UNADMITTED' : node.state === 'retired' ? 'RETIRED' : node.state === 'learner' ? 'LEARNER' : node.state.toUpperCase();
+   sub.textContent = node.state === 'not_member' ? 'UNADMITTED' : node.state === 'retired' ? 'RETIRED' : node.state === 'partitioned' ? 'PARTITIONED' : node.state === 'learner' ? 'LEARNER' : node.state.toUpperCase();
 
    // Live telemetry pill below node showing Term, Log Index, Commit Index, Applied Index (#5)
    const pill = svgEl('rect', { x: -64, y: 34, width: 128, height: 22, rx: 5, fill: '#0d1726', stroke: node.state === 'offline' ? '#334155' : '#293b56', 'stroke-width': 1 });
@@ -423,22 +455,27 @@
    title.textContent = 'Select a node'; roleBadge.textContent = 'None'; roleBadge.className = 'badge';
    details.replaceChildren(); actions.replaceChildren(); return;
   }
-  const s = row.status, d = row.diagnostics;
+  const s = row.status, d = row.diagnostics, f = row.fault?.active ? row.fault : null;
+  const fullPart = !!(s && typeof isFullPartition === 'function' && isFullPartition(row));
   const leaderRow = summarizeCluster(rows).leader;
   const member = leaderRow?.status?.peers?.find(p => p.id === row.peer.id);
   const hintInfo = typeof membershipHint === 'function' ? membershipHint(rows, row.peer.id) : null;
   const retired = hintInfo?.state === 'retired';
   const peerProg = leaderRow?.diagnostics?.peer_progress?.[row.peer.id];
   title.textContent = row.peer.id;
-  const roleLabel = !s ? 'Offline' : retired ? 'Retired' : member?.learner ? 'Learner' : (leaderRow?.status && !member) ? 'Not member' : (s.role || 'follower');
+  const roleLabel = !s ? 'Offline' : retired ? 'Retired' : fullPart ? `Partitioned (${s.role})` : member?.learner ? 'Learner' : (leaderRow?.status && !member) ? 'Not member' : (s.role || 'follower');
   roleBadge.textContent = roleLabel;
-  roleBadge.className = 'badge ' + (!s || retired ? 'err' : s.role === 'leader' ? 'ok' : s.role === 'candidate' ? 'warn' : 'info');
+  roleBadge.className = 'badge ' + (!s || retired || fullPart ? 'err' : f ? 'warn' : s.role === 'leader' ? 'ok' : s.role === 'candidate' ? 'warn' : 'info');
   hint.textContent = `${row.peer.http_address} · gRPC ${row.peer.grpc_address}` + (row.managed ? ' · Console-managed' : ' · External process');
 
   details.replaceChildren();
+  const faultText = f
+   ? `${f.action}${f.peer ? ' -> ' + f.peer : ' (all)'}${f.delay_ms ? ' ' + f.delay_ms + 'ms' : ''}${f.drop_percent ? ' ' + f.drop_percent + '% drop' : ''} · ${Math.max(1, Math.ceil((f.remaining_ms || 0) / 1000))}s`
+   : 'None';
   const pairs = [
    ['Term', s?.term ?? '—'],
    ['Role / Leader ID', s ? `${roleLabel} (Leader: ${s.leader_id || 'none'})` : 'Offline'],
+   ['Active Fault Rule', faultText],
    ['Commit / Applied', s ? `${s.commit_index} / ${s.last_applied}` : '—'],
    ['Match / Next (Leader)', peerProg ? `${peerProg.match_index} / ${peerProg.next_index}` : '—'],
    ['Last Log / Snapshot', d ? `${d.LastIndex} / ${d.SnapshotIndex}` : '—'],

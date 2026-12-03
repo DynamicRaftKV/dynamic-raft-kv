@@ -181,7 +181,38 @@ test('membershipHint identifies retired IDs, learner sync lag, and unsafe remova
  assert.equal(unsafeRemove.state, 'voter_quorum_risk');
  assert.equal(unsafeRemove.canRemove, false);
 
- // Retired node is marked retired in topology model.
- const topo = buildTopologyModel([leader, { peer: { id: 'retired-node' }, status: { role: 'follower', term: 1, peers } }], [], Date.now());
- assert.equal(topo.nodes[1].state, 'retired');
-});
+  // Retired node is marked retired in topology model.
+  const topo = buildTopologyModel([leader, { peer: { id: 'retired-node' }, status: { role: 'follower', term: 1, peers } }], [], Date.now());
+  assert.equal(topo.nodes[1].state, 'retired');
+ });
+
+ test('summarizeCluster and buildTopologyModel distinguish online partitioned nodes and update quorum counts', () => {
+  const n1 = row(1, 'leader', 3);
+  const n2 = row(2, 'follower', 3);
+  const n3 = row(3, 'follower', 3);
+  // Partition both followers while keeping HTTP reachable: HTTP=3/3 yet communicating=1/3 -> quorum lost!
+  n2.fault = { active: true, action: 'partition', remaining_ms: 9000 };
+  n3.fault = { active: true, action: 'partition', remaining_ms: 9000 };
+  const sLost = summarizeCluster([n1, n2, n3]);
+  assert.equal(sLost.available, 1);
+  assert.equal(sLost.required, 2);
+  assert.equal(sLost.quorumLost, true);
+  assert.deepEqual(sLost.partitioned, ['2', '3']);
+
+  const topo = buildTopologyModel([n1, n2, n3], [], Date.now());
+  assert.equal(topo.nodes[1].state, 'partitioned');
+  assert.equal(topo.nodes[2].state, 'partitioned');
+
+  // Directed asymmetric link fault between n1 -> n3 with offline n2 keeps communicating=2/3 unless dropped 100%.
+  delete n3.fault;
+  n2.fault = { active: true, action: 'shape', peer: '1', delay_ms: 200, jitter_ms: 50, drop_percent: 25, remaining_ms: 5000 };
+  const sShaped = summarizeCluster([n1, n2, { peer: { id: '3' } }]);
+  assert.equal(sShaped.available, 2);
+  assert.equal(sShaped.quorumLost, false);
+  n2.fault.drop_percent = 100;
+  assert.equal(summarizeCluster([n1, n2, { peer: { id: '3' } }]).quorumLost, true);
+  const shapedTopo = buildTopologyModel([n1, n2, n3], [], Date.now());
+  assert.equal(shapedTopo.faultLinks.length, 1);
+  assert.equal(shapedTopo.faultLinks[0].from, '2');
+  assert.equal(shapedTopo.faultLinks[0].to, '1');
+ });

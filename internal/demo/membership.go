@@ -15,14 +15,16 @@ import (
 	"time"
 
 	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/raft"
+	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/transport"
 )
 
 type clusterStatusRow struct {
-	Peer        raft.Peer         `json:"peer"`
-	Status      *raft.NodeStatus  `json:"status,omitempty"`
-	Error       string            `json:"error,omitempty"`
-	Diagnostics *raft.Diagnostics `json:"diagnostics,omitempty"`
-	Managed     bool              `json:"managed"`
+	Peer        raft.Peer              `json:"peer"`
+	Status      *raft.NodeStatus       `json:"status,omitempty"`
+	Error       string                 `json:"error,omitempty"`
+	Diagnostics *raft.Diagnostics      `json:"diagnostics,omitempty"`
+	Fault       *transport.FaultStatus `json:"fault,omitempty"`
+	Managed     bool                   `json:"managed"`
 }
 
 func probeCluster(ctx context.Context, statusClient *http.Client, allPeers func() []raft.Peer, manager *LocalNodes) []clusterStatusRow {

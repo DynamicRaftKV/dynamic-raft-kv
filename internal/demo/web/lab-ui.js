@@ -46,6 +46,7 @@
   try {
    await request('cluster/faults', data);
    out.textContent = action === 'heal' ? 'All configured nodes acknowledged Heal.' : `${node} acknowledged ${action} for ${ttl} seconds.`;
+   if (typeof refreshCluster === 'function') await refreshCluster();
   } catch (err) { out.textContent = err.message; }
  }
  $('fault-partition-form').onsubmit = e => { e.preventDefault(); applyFault('partition'); };
@@ -78,10 +79,24 @@
   if (impact) {
    const s = summarizeCluster(rows || []);
    const offline = (rows || []).filter(r => !r.status).map(r => r.peer.id);
+   const partitioned = (rows || []).filter(r => r.status && isFullPartition(r)).map(r => r.peer.id);
+   const faultRows = (rows || []).filter(r => r.status && r.fault?.active);
    const rpcErrs = (window.recentClusterEvents || []).filter(ev => ev.type === 'rpc_error' || ev.type === 'bridge_peer_unreachable').slice(-5);
    impact.replaceChildren();
    impact.append(clusterText('p', s.message));
-   impact.append(clusterText('p', `Offline nodes: ${offline.length ? offline.join(', ') : 'none'}`, 'mono subdued'));
+   impact.append(clusterText('p', `Offline processes: ${offline.length ? offline.join(', ') : 'none'} · Partitioned (online): ${partitioned.length ? partitioned.join(', ') : 'none'}`, 'mono subdued'));
+   if (faultRows.length > 0) {
+    for (const r of faultRows) {
+     const f = r.fault;
+     const secs = Math.max(1, Math.ceil((f.remaining_ms || 0) / 1000));
+     const desc = `${r.peer.id}: ${f.action.toUpperCase()}${f.peer ? ' -> ' + f.peer : ' (all peers)'}` +
+      (f.delay_ms || f.jitter_ms ? ` · delay ${f.delay_ms || 0}ms ±${f.jitter_ms || 0}ms` : '') +
+      (f.drop_percent ? ` · ${f.drop_percent}% drop` : '') + ` · ${secs}s left`;
+     impact.append(clusterText('div', desc, 'mono'));
+    }
+   } else {
+    impact.append(clusterText('p', 'Active fault rules: none', 'mono subdued'));
+   }
    if (rpcErrs.length > 0) {
     for (const e of rpcErrs) impact.append(clusterText('div', `${e.node_id} · ${e.type} · ${e.error || ''}`, 'mono subdued'));
    }

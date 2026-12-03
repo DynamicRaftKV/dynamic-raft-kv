@@ -41,6 +41,7 @@
 .topo-dot.follower{background:#38bdf8}
 .topo-dot.candidate{background:#f59e0b}
 .topo-dot.learner{background:#a78bfa}
+.topo-dot.partitioned{background:#f97316;box-shadow:0 0 6px #f97316}
 .topo-dot.offline{background:#64748b}
 .topo-dot.not-member{background:#ef4444}
 .topo-dot.retired{background:#94a3b8;border:1px dashed #475569}
@@ -161,4 +162,6 @@
 .cluster-node.not-member .role{color:#b91c1c}
 .cluster-node.retired{border-color:#cbd5e1;border-style:dashed;opacity:.82}
 .cluster-node.retired .role{color:#475569}
+.cluster-node.partitioned{border-color:#fb923c;border-style:dashed;background:#fff7ed}
+.cluster-node.partitioned .role{color:#c2410c}
 .cluster-node.offline .role{color:#64748b}

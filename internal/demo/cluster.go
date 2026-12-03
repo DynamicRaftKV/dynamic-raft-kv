@@ -68,7 +68,7 @@ func ClusterConsole(ctx context.Context, sm state.StateMachine, peers []raft.Pee
 	}
 	obs.routes(mux)
 	if faults {
-		registerFaultRoutes(mux, client, allPeers)
+		registerFaultRoutes(mux, client, statusClient, allPeers)
 	}
 	registerMembershipTransitionRoutes(mux, client, statusClient, allPeers, lookup, manager, obs)
 	mux.HandleFunc("GET /demo/api/cluster/capabilities", func(w http.ResponseWriter, r *http.Request) {
@@ -87,6 +87,9 @@ func ClusterConsole(ctx context.Context, sm state.StateMachine, peers []raft.Pee
 	mux.HandleFunc("GET /demo/api/cluster/status", func(w http.ResponseWriter, r *http.Request) {
 		obs.ensureWatchers()
 		rows := probeCluster(r.Context(), statusClient, allPeers, manager)
+		if faults {
+			attachClusterFaults(r.Context(), statusClient, rows)
+		}
 		data, _ := json.Marshal(rows)
 		reply(w, 200, data)
 	})
