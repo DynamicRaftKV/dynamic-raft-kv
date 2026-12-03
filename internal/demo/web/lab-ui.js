@@ -217,7 +217,33 @@
   await refreshPerformance();
  });
 
- function renderVerifyResults(report) {
+ function renderBackendVerifyResults(rep) {
+ const box = $('verify-sim-results'), st = $('verify-sim-status'), tel = $('verify-sim-telemetry');
+ if (!rep) return;
+ if (st) {
+  st.textContent = `${rep.overall} (${rep.passed_count}/${rep.total_count} · ${rep.duration_ms} ms)`;
+  st.className = 'status-tag ' + (rep.overall === 'PASSED' ? 'passed' : 'failed');
+ }
+ if (tel && rep.simulation) {
+  const s = rep.simulation;
+  tel.textContent = `Seed ${s.seed} · ${s.rounds} rounds · ${s.ticks_executed} ticks · max term ${s.highest_term} · ${s.proposals_committed}/${s.proposals_attempted} commits · ${s.partitions_injected} partitions · ${s.packets_dropped} drops · ${s.restarts_executed} restarts · ${s.snapshots_installed} snapshots · ${s.safety_checks_run} safety audits`;
+ }
+ if (!box) return;
+ box.replaceChildren();
+ for (const c of (rep.checks || [])) {
+  const row = document.createElement('div'); row.className = 'verify-row';
+  const badgeCls = c.passed ? 'ok' : 'err';
+  row.append(
+   clusterText('strong', `${c.name} [${c.category}]`),
+   clusterText('span', c.passed ? 'PASS' : 'FAIL', 'badge ' + badgeCls),
+   clusterText('span', `${c.duration_ms ?? 0} ms`, 'mono subdued'),
+   clusterText('span', c.passed ? c.evidence : (c.error || c.evidence), 'subdued')
+  );
+  box.append(row);
+ }
+}
+
+function renderVerifyResults(report) {
   const box = $('verify-results'), overall = $('verify-overall'), pre = $('verify-report-preview');
   if (!box) return;
   box.replaceChildren();
@@ -339,11 +365,22 @@
    return { evidence: `Passed ${rep.passed_count}/${rep.total_count} isolated WAL/partial-write/corruption/snapshot/compaction/crash checks in ${rep.duration_ms} ms.` };
   });
 
-  await add('7. Backend Simulation Suite (Phase 6)', async () => {
+  let backendReport = null;
+  await add('7. Backend Simulation & 11-Property Suite (Phase 6)', async () => {
    if (!capabilities.verification_suite) {
     return { status: 'SKIP', evidence: 'Backend simulator/storage suite endpoint activates in Phase 6.' };
    }
-   return { evidence: 'Backend verification executed.' };
+   const seed = Number($('verify-sim-seed')?.value) || 20261204;
+   const rounds = Math.min(80, Math.max(4, Number($('verify-sim-rounds')?.value) || 16));
+   backendReport = await request('cluster/verify', { seed, rounds, drop_rate_pct: 15 });
+   renderBackendVerifyResults(backendReport);
+   if (backendReport.overall !== 'PASSED' || backendReport.passed_count !== backendReport.total_count) {
+    throw new Error(`Backend suite failed: ${backendReport.passed_count}/${backendReport.total_count}`);
+   }
+   const sim = backendReport.simulation || {};
+   return {
+    evidence: `Passed ${backendReport.passed_count}/${backendReport.total_count} checks (seed ${backendReport.seed}, ${sim.ticks_executed ?? 0} ticks, ${sim.safety_checks_run ?? 0} safety audits) in ${backendReport.duration_ms} ms.`
+   };
   });
 
   const failed = checks.some(c => c.status === 'FAIL');
@@ -354,10 +391,49 @@
    passedCount,
    totalCount: checks.length,
    clusterSummary: summarizeCluster(clusterRows || []).message,
-   checks
+   checks,
+   backend: backendReport
   };
   renderVerifyResults(lastReport);
   btn.disabled = false;
+ });
+
+ $('verify-run-backend')?.addEventListener('click', async () => {
+  const btn = $('verify-run-backend'), st = $('verify-sim-status');
+  btn.disabled = true;
+  if (st) { st.textContent = 'Running...'; st.className = 'status-tag'; }
+  try {
+   const seed = Number($('verify-sim-seed')?.value) || 20261204;
+   const rounds = Math.min(80, Math.max(4, Number($('verify-sim-rounds')?.value) || 16));
+   const rep = await request('cluster/verify', { seed, rounds, drop_rate_pct: 15 });
+   renderBackendVerifyResults(rep);
+   if (lastReport) {
+    lastReport.backend = rep;
+   } else {
+    lastReport = {
+     generatedAt: rep.generated_at || new Date().toISOString(),
+     overall: rep.overall,
+     passedCount: rep.passed_count,
+     totalCount: rep.total_count,
+     clusterSummary: summarizeCluster(clusterRows || []).message,
+     checks: (rep.checks || []).map(c => ({
+      name: c.name,
+      status: c.passed ? 'PASS' : 'FAIL',
+      durationMs: c.duration_ms ?? 0,
+      evidence: c.passed ? c.evidence : (c.error || c.evidence)
+     })),
+     backend: rep
+    };
+   }
+   const pre = $('verify-report-preview');
+   if (pre) pre.textContent = formatVerificationReportMarkdown(lastReport);
+   if ($('verify-export-json')) $('verify-export-json').disabled = false;
+   if ($('verify-export-md')) $('verify-export-md').disabled = false;
+  } catch (err) {
+   if (st) { st.textContent = 'FAILED: ' + err.message; st.className = 'status-tag failed'; }
+  } finally {
+   btn.disabled = false;
+  }
  });
 
  function downloadText(name, mime, text) {

@@ -199,20 +199,21 @@ func TestPhase5SnapshotPlusWALAndCommittedVsUncommittedRecovery(t *testing.T) {
 
 		na := startNode("a", filepath.Join(dir, "a"))
 		nb := startNode("b", filepath.Join(dir, "b"))
-		nc := startNode("c", filepath.Join(dir, "c"))
+		var nc *Node
 		ctx, cancel := context.WithCancel(context.Background())
 		defer func() {
 			cancel()
 			na.Stop()
 			nb.Stop()
-			nc.Stop()
+			if nc != nil {
+				nc.Stop()
+			}
 			for _, w := range wals {
 				_ = w.Close()
 			}
 		}()
 		go na.Run(ctx)
 		go nb.Run(ctx)
-		go nc.Run(ctx)
 
 		if err := na.Campaign(context.Background()); err != nil {
 			t.Fatal(err)
@@ -227,9 +228,7 @@ func TestPhase5SnapshotPlusWALAndCommittedVsUncommittedRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Replace node "c" with a fresh disk directory so leader must stream InstallSnapshot.
-		nc.Stop()
-		_ = wals["c"].Close()
+		// Bring lagging node "c" online after compaction so leader must stream InstallSnapshot.
 		freshDir := filepath.Join(dir, "c-fresh")
 		nc = startNode("c", freshDir)
 		go nc.Run(ctx)

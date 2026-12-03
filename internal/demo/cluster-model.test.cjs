@@ -216,3 +216,42 @@ test('membershipHint identifies retired IDs, learner sync lag, and unsafe remova
   assert.equal(shapedTopo.faultLinks[0].from, '2');
   assert.equal(shapedTopo.faultLinks[0].to, '1');
  });
+
+test('formatVerificationReportMarkdown includes Phase 6 backend simulation section', () => {
+ const md = formatVerificationReportMarkdown({
+  generatedAt: '2026-12-04T00:00:00Z',
+  overall: 'PASSED',
+  passedCount: 7,
+  totalCount: 7,
+  clusterSummary: '3/3 reachable voters.',
+  checks: [{ name: '1. Quorum', status: 'PASS', durationMs: 12, evidence: '3/3 reachable' }],
+  backend: {
+   overall: 'PASSED',
+   passed_count: 12,
+   total_count: 12,
+   duration_ms: 410,
+   seed: 20261204,
+   rounds: 16,
+   simulation: {
+    seed: 20261204,
+    rounds: 16,
+    ticks_executed: 320,
+    highest_term: 9,
+    proposals_committed: 17,
+    proposals_attempted: 17,
+    partitions_injected: 6,
+    packets_dropped: 22,
+    restarts_executed: 2,
+    snapshots_installed: 1,
+    safety_checks_run: 320
+   },
+   checks: [
+    { name: 'Election Safety', category: 'safety', passed: true, duration_ms: 5, evidence: '1 leader per term' }
+   ]
+  }
+ });
+ assert.match(md, /Phase 6 Backend Consensus & Fault Simulation/);
+ assert.match(md, /20261204 \/ 16/);
+ assert.match(md, /320 ticks, highest term 9/);
+ assert.match(md, /\| Election Safety \| safety \| PASS \| 5 \| 1 leader per term \|/);
+});

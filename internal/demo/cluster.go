@@ -71,6 +71,7 @@ func ClusterConsole(ctx context.Context, sm state.StateMachine, peers []raft.Pee
 		registerFaultRoutes(mux, client, statusClient, allPeers)
 	}
 	registerStorageVerificationRoutes(mux)
+	registerVerificationRoutes(mux)
 	registerMembershipTransitionRoutes(mux, client, statusClient, allPeers, lookup, manager, obs)
 	mux.HandleFunc("GET /demo/api/cluster/capabilities", func(w http.ResponseWriter, r *http.Request) {
 		data, _ := json.Marshal(map[string]bool{
@@ -81,7 +82,7 @@ func ClusterConsole(ctx context.Context, sm state.StateMachine, peers []raft.Pee
 			"membership_transitions": true,
 			"fault_injection":        faults,
 			"storage_verification":   true,
-			"verification_suite":     false,
+			"verification_suite":     true,
 			"benchmark_runner":       false,
 		})
 		reply(w, 200, data)

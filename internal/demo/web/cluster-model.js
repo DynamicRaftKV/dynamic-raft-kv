@@ -385,6 +385,24 @@ function formatVerificationReportMarkdown(report) {
     lines.push(`| ${item.name} | ${item.status} | ${item.durationMs ?? 0} | ${safeEvidence} |`);
   }
   lines.push('');
+  if (report.backend && Array.isArray(report.backend.checks)) {
+    const b = report.backend;
+    const sim = b.simulation || {};
+    lines.push('## Phase 6 Backend Consensus & Fault Simulation');
+    lines.push('');
+    lines.push(`- **Result:** ${b.overall || 'unknown'} (${b.passed_count ?? 0}/${b.total_count ?? 0} in ${b.duration_ms ?? 0} ms)`);
+    lines.push(`- **Deterministic Seed / Rounds:** ${b.seed ?? sim.seed ?? 0} / ${b.rounds ?? sim.rounds ?? 0}`);
+    lines.push(`- **Simulation Telemetry:** ${sim.ticks_executed ?? 0} ticks, highest term ${sim.highest_term ?? 0}, ${sim.proposals_committed ?? 0}/${sim.proposals_attempted ?? 0} commits, ${sim.partitions_injected ?? 0} partitions, ${sim.packets_dropped ?? 0} dropped RPCs, ${sim.restarts_executed ?? 0} restarts, ${sim.snapshots_installed ?? 0} snapshots, ${sim.safety_checks_run ?? 0} safety audits`);
+    lines.push('');
+    lines.push('| Backend Check | Category | Status | Duration (ms) | Evidence |');
+    lines.push('|---|---|---|---:|---|');
+    for (const item of b.checks) {
+      const st = item.passed ? 'PASS' : 'FAIL';
+      const detail = String(item.passed ? item.evidence : (item.error || item.evidence || '')).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+      lines.push(`| ${item.name} | ${item.category || 'raft'} | ${st} | ${item.duration_ms ?? 0} | ${detail} |`);
+    }
+    lines.push('');
+  }
   return lines.join('\n');
 }
 

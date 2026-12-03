@@ -56,6 +56,8 @@ func TestDemoUsesRealEngineAndRestores(t *testing.T) {
 		"fault-process-list",
 		"perf-node-table",
 		"verify-run-all",
+		"verify-run-backend",
+		"verify-sim-results",
 	} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("index.html missing required showcase element %q", marker)

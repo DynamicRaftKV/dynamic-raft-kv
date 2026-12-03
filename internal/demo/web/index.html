@@ -612,6 +612,23 @@
                   assertions.</span></div>
             </div>
           </section>
+          <section class="card spaced" id="verify-backend-card">
+            <div class="card-heading">
+              <div><h2>Phase 6 — Deterministic simulation &amp; 11 Raft properties</h2><span class="subdued">Isolated multi-node simulator verifies election safety, log matching, leader completeness, state machine safety, quorum, conflicts, membership, WAL recovery, concurrency, partitions, and snapshots.</span></div>
+              <div class="inline-actions">
+                <label class="subdued" for="verify-sim-seed">Seed</label>
+                <input id="verify-sim-seed" class="input mono" type="number" value="20261204" style="width:105px" aria-label="Simulation seed">
+                <label class="subdued" for="verify-sim-rounds">Rounds</label>
+                <input id="verify-sim-rounds" class="input mono" type="number" min="4" max="80" value="16" style="width:68px" aria-label="Simulation rounds">
+                <span id="verify-sim-status" class="status-tag">Ready</span>
+                <button class="button secondary" id="verify-run-backend" type="button">Run simulation suite</button>
+              </div>
+            </div>
+            <div id="verify-sim-telemetry" class="subdued mono" style="margin-bottom:8px">No simulation executed yet.</div>
+            <div id="verify-sim-results">
+              <div class="verify-row"><strong>Ready</strong><span class="badge">PENDING</span><span>—</span><span class="subdued">Run "Run all live checks" or "Run simulation suite" to execute all 12 backend checks without mutating live cluster state.</span></div>
+            </div>
+          </section>
           <section class="card">
             <div class="card-heading">
               <h2>Generated verification report (Markdown)</h2><span id="verify-backend-cap" class="status-tag">Live
