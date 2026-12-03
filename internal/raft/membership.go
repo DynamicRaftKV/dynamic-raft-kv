@@ -117,27 +117,31 @@ func (n *Node) ChangeMembership(ctx context.Context, operation, id string, peer 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	n.mu.Lock()
-	if n.err != nil {
-		err := n.err
+	reqID := RequestIDFromContext(ctx)
+	targetMember := id
+	if peer != nil && targetMember == "" {
+		targetMember = peer.ID
+	}
+	reject := func(err error) error {
+		n.emitLocked("membership", "membership_rejected", targetMember, reqID, 0, err, map[string]any{"operation": operation})
 		n.mu.Unlock()
 		return err
 	}
+	n.mu.Lock()
+	if n.err != nil {
+		return reject(n.err)
+	}
 	if n.role != Leader {
-		n.mu.Unlock()
-		return ErrNotLeader
+		return reject(ErrNotLeader)
 	}
 	if n.configIndex > n.applied || len(n.members.Outgoing) != 0 || n.commit == 0 || n.entryLocked(n.commit).Term != n.hard.Term {
-		n.mu.Unlock()
-		return errors.New("raft: membership change pending or leader not ready")
+		return reject(errors.New("raft: membership change pending or leader not ready"))
 	}
 	if operation == "promote" && n.match[id] < n.lastLocked() {
-		n.mu.Unlock()
-		return errors.New("raft: learner has not caught up")
+		return reject(errors.New("raft: learner has not caught up"))
 	}
 	if operation != "add_learner" && operation != "promote" && operation != "remove" {
-		n.mu.Unlock()
-		return errors.New("raft: unsupported membership request")
+		return reject(errors.New("raft: unsupported membership request"))
 	}
 	if operation == "remove" {
 		operation = "remove_voter"
@@ -151,13 +155,11 @@ func (n *Node) ChangeMembership(ctx context.Context, operation, id string, peer 
 		_, err = reduceMembership(n.members, data)
 	}
 	if err != nil {
-		n.mu.Unlock()
-		return err
+		return reject(err)
 	}
 	index := n.lastLocked() + 1
 	if err := n.admitLocked(len(data)); err != nil {
-		n.mu.Unlock()
-		return err
+		return reject(err)
 	}
 	if err := n.appendLocked([]storage.Entry{{Index: index, Term: n.hard.Term, Kind: storage.EntryConfiguration, Data: data}}); err != nil {
 		n.mu.Unlock()
@@ -167,6 +169,7 @@ func (n *Node) ChangeMembership(ctx context.Context, operation, id string, peer 
 	n.pending[index] = ch
 	n.accepted++
 	n.eventLocked("membership_proposed", "operation", operation, "member", id)
+	n.emitLocked("membership", "membership_proposed", targetMember, reqID, 0, nil, map[string]any{"operation": operation, "index": index})
 	n.match[n.c.ID] = index
 	n.advanceLocked()
 	n.mu.Unlock()
@@ -192,6 +195,7 @@ func (n *Node) ChangeMembership(ctx context.Context, operation, id string, peer 
 func (n *Node) JoinCluster(ctx context.Context, r JoinClusterRequest) (JoinClusterResponse, error) {
 	p := r.Peer
 	p.Learner = true
+	n.emitSnapshot(Event{Category: "membership", Type: "join_requested", PeerID: p.ID, RequestID: RequestIDFromContext(ctx)})
 	err := n.ChangeMembership(ctx, "add_learner", "", &p)
 	return JoinClusterResponse{Accepted: err == nil, LeaderHTTPAddress: n.Status().LeaderHTTPAddress}, err
 }
@@ -205,6 +209,7 @@ func (n *Node) finalizeMembershipLocked() error {
 	if err := n.appendLocked([]storage.Entry{{Index: index, Term: n.hard.Term, Kind: storage.EntryConfiguration, Data: data}}); err != nil {
 		return err
 	}
+	n.emitLocked("membership", "membership_finalized", "", "", 0, nil, map[string]any{"index": index, "voters_count": len(voterIDs(n.members.Current))})
 	n.match[n.c.ID] = index
 	n.advanceLocked()
 	return n.err

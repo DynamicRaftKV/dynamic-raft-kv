@@ -44,25 +44,24 @@ $('create-node').onclick=async()=>{
   if(automatic)await freshLeader();
   const peer=await request('cluster/process',{action:'create'});
   created=peer.id;
-  await refreshCluster();$('cluster-member').value=peer.id;$('cluster-action').value='join';
-  $('node-manager-status').textContent=`Created ${peer.id} · HTTP ${peer.http_address} · gRPC ${peer.grpc_address}. Selected below: click Apply membership change to join as learner.`;
-  if(automatic){
-   $('node-manager-status').textContent=`${peer.id}: joining as learner…`;
-   await membershipRequest('join',peer.id);
-   await waitObserved(()=>readyToPromote(clusterRows,peer.id),'Learner catch-up');
-   $('node-manager-status').textContent=`${peer.id}: caught up; promoting…`;
-   await membershipRequest('promote',peer.id);
-   await waitObserved(()=>{const s=clusterLeader()?.status;return s&&!s.membership_pending&&s.peers.some(p=>p.id===peer.id&&!p.learner);},'Stable voter membership');
-   $('node-manager-status').textContent=`${peer.id} is now a voter. HTTP ${peer.http_address} · gRPC ${peer.grpc_address}`;
-   toast('Node added and promoted. Membership is stable.');
-  }else toast('Process started. Join as learner next; it is not a voter yet.');
+  if(!automatic){
+   $('node-manager-status').textContent=`Created ${peer.id} · HTTP ${peer.http_address} · gRPC ${peer.grpc_address}. Selected below: click Apply membership change to join as learner.`;
+   toast('Process started. Join as learner next; it is not a voter yet.');
+  }else{
+   await refreshCluster();$('cluster-member').value=peer.id;$('cluster-action').value='join';
+   $('node-manager-status').textContent=`${peer.id}: admitting learner, syncing log, and promoting via backend…`;
+   const result=await window.safeMembershipTransition('admit_and_promote',peer.id,{manageBusy:false,timeoutMs:25000});
+   const stages=Array.isArray(result?.stages)?result.stages.map(st=>st.step).join(' -> '):'admit -> sync -> promote';
+   $('node-manager-status').textContent=`${peer.id} is now a voter (${stages}). HTTP ${peer.http_address} · gRPC ${peer.grpc_address}`;
+   toast('Node added, synced, and promoted cleanly. Membership is stable.');
+  }
  }catch(e){$('node-manager-status').textContent=e.message+(created?' Node '+created+' was created. Inspect Membership and continue manually; do not create a duplicate.':' Refresh status before retrying: a process may already have been created.');}
- finally{await refreshCluster();setDemoBusy(false);}
+ finally{await refreshCluster();if(created){$('cluster-member').value=created;$('cluster-action').value='join';updateMembershipReadiness?.();}setDemoBusy(false);}
 };
 async function runDemonstration(kind){
  if(demonstrationBusy||clusterBusy)return;
  const selected=$('cluster-member').value;
- if(kind==='restart'&&!confirm('This test really kills and restarts the selected console-created node. Continue?'))return;
+ if(kind==='restart'&&!confirm('This test really kills and restarts the selected console-managed node. Continue?'))return;
  setDemoBusy(true);$('test-evidence').replaceChildren();$('test-state').textContent='Running';$('test-state').className='status-tag';
  const key='demo-test-'+crypto.randomUUID(),value='verified-'+Date.now();
  let stopped=false;
@@ -70,7 +69,7 @@ async function runDemonstration(kind){
   const leader=await freshLeader();
   if(kind==='restart'){
    const row=clusterRows.find(r=>r.peer.id===selected),member=leader.status.peers.find(p=>p.id===selected);
-   if(!row?.managed||!row.status||!member)throw new Error('Select a reachable, admitted console-created node in Membership first.');
+   if(!row?.managed||!row.status||!member)throw new Error('Select a reachable, admitted console-managed node in Membership first.');
    if(row.status.last_applied<leader.status.commit_index)throw new Error('Selected node is still catching up.');
    const voters=leader.status.peers.filter(p=>!p.learner),reachable=new Set(clusterRows.filter(r=>r.status&&r.peer.id!==selected).map(r=>r.peer.id));
    if(voters.filter(p=>reachable.has(p.id)).length<Math.floor(voters.length/2)+1)throw new Error('Not enough other voters reachable for this restart test.');
@@ -126,8 +125,7 @@ async function removeSelectedMember(id){
  try{
   const leader=await freshLeader();
   if(!leader.status.peers.some(p=>p.id===id))throw new Error('Selected node is not a current member.');
-  await membershipRequest('remove',id);
-  await waitObserved(()=>{const s=clusterLeader()?.status;return s&&!s.membership_pending&&!s.peers.some(p=>p.id===id);},'Stable removal');
+  await window.safeMembershipTransition('remove',id,{manageBusy:false,timeoutMs:20000});
   $('node-manager-status').textContent=`${id} removed from membership. Its ID is retired; its data and process are retained.`;
   toast('Member removed. Membership is stable.');
  }catch(e){$('node-manager-status').textContent=e.message+' Refresh and inspect membership before retrying; the outcome may be unknown.';}

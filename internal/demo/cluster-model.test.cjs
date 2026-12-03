@@ -1,42 +1,187 @@
-const {test}=require('node:test');
-const assert=require('node:assert/strict');
-const {summarizeCluster}=require('./web/cluster-model.js');
-const peers=[1,2,3].map(id=>({id:String(id),learner:false}));
-const row=(id,role,term)=>({peer:{id:String(id)},status:{role,term,peers}});
-test('an isolated old leader is not selected over a newer term',()=>{
- assert.equal(summarizeCluster([row(1,'leader',1),row(2,'candidate',2)]).leader,null);
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const {
+ summarizeCluster,
+ readyToPromote,
+ membershipHint,
+ checkElectionSafety,
+ checkLogMatching,
+ computePercentiles,
+ classifyMessageEvent,
+ buildTopologyModel,
+ formatVerificationReportMarkdown
+} = require('./web/cluster-model.js');
+
+const peers = [1, 2, 3].map(id => ({ id: String(id), learner: false }));
+const row = (id, role, term, extra = {}) => ({
+ peer: { id: String(id) },
+ status: { role, term, peers, ...extra }
 });
-test('contradictory same-term leaders are not presented as authoritative',()=>{
- assert.equal(summarizeCluster([row(1,'leader',2),row(2,'leader',2)]).leader,null);
+
+test('an isolated old leader is not selected over a newer term', () => {
+ assert.equal(summarizeCluster([row(1, 'leader', 1), row(2, 'candidate', 2)]).leader, null);
 });
-test('reachable leader alone does not imply quorum',()=>{
- const s=summarizeCluster([row(1,'leader',2),{peer:peers[1]}]);
- assert.equal(s.available,1);assert.equal(s.required,2);assert.match(s.message,/may time out/);
+
+test('contradictory same-term leaders are not presented as authoritative', () => {
+ assert.equal(summarizeCluster([row(1, 'leader', 2), row(2, 'leader', 2)]).leader, null);
 });
-test('joint membership avoids a misleading single-majority summary',()=>{
- const r=row(1,'leader',2);r.status.membership_pending=true;
- assert.match(summarizeCluster([r]).message,/Both voter sets/);
+
+test('reachable leader alone does not imply quorum', () => {
+ const s = summarizeCluster([row(1, 'leader', 2), { peer: peers[1] }]);
+ assert.equal(s.available, 1);
+ assert.equal(s.required, 2);
+ assert.match(s.message, /may time out/);
 });
-test('missing observations clear the leader',()=>assert.equal(summarizeCluster([]).leader,null));
-test('automatic promotion waits for a current caught-up learner and stable membership',()=>{
- const {readyToPromote}=require('./web/cluster-model.js');
- const leader=row(1,'leader',3);
- leader.status.peers=[...peers,{id:'4',learner:true}];
- leader.status.commit_index=10;
- const learner=row(4,'follower',3);learner.status.last_applied=9;
- assert.equal(readyToPromote([leader,learner],'4'),false);
- learner.status.last_applied=10;
- assert.equal(readyToPromote([leader,learner],'4'),true);
- leader.status.membership_pending=true;
- assert.equal(readyToPromote([leader,learner],'4'),false);
- leader.status.membership_pending=false;learner.status.term=2;
- assert.equal(readyToPromote([leader,learner],'4'),false);
- assert.equal(readyToPromote([leader],'4'),false);
- assert.equal(readyToPromote([leader,learner],'unknown'),false);
+
+test('joint membership avoids a misleading single-majority summary', () => {
+ const r = row(1, 'leader', 2);
+ r.status.membership_pending = true;
+ assert.match(summarizeCluster([r]).message, /Both voter sets/);
 });
-test('retired high-term process cannot hide a current leader',()=>{
- const leader=row(1,'leader',3),retired=row(4,'candidate',1000);
- assert.equal(summarizeCluster([leader,retired]).leader,leader);
- leader.status.outgoing_voters=[{id:'4'}];
- assert.equal(summarizeCluster([leader,retired]).leader,null);
+
+test('missing observations clear the leader', () => assert.equal(summarizeCluster([]).leader, null));
+
+test('automatic promotion waits for a current caught-up learner and stable membership', () => {
+ const leader = row(1, 'leader', 3);
+ leader.status.peers = [...peers, { id: '4', learner: true }];
+ leader.status.commit_index = 10;
+ const learner = row(4, 'follower', 3);
+ learner.status.last_applied = 9;
+ assert.equal(readyToPromote([leader, learner], '4'), false);
+ learner.status.last_applied = 10;
+ assert.equal(readyToPromote([leader, learner], '4'), true);
+ leader.status.membership_pending = true;
+ assert.equal(readyToPromote([leader, learner], '4'), false);
+ leader.status.membership_pending = false;
+ learner.status.term = 2;
+ assert.equal(readyToPromote([leader, learner], '4'), false);
+ assert.equal(readyToPromote([leader], '4'), false);
+ assert.equal(readyToPromote([leader, learner], 'unknown'), false);
+});
+
+test('retired high-term process cannot hide a current leader', () => {
+ const leader = row(1, 'leader', 3), retired = row(4, 'candidate', 1000);
+ assert.equal(summarizeCluster([leader, retired]).leader, leader);
+ leader.status.outgoing_voters = [{ id: '4' }];
+ assert.equal(summarizeCluster([leader, retired]).leader, null);
+});
+
+test('election safety detects split-brain leaders in same term and passes single leader', () => {
+ const valid = checkElectionSafety([row(1, 'leader', 4), row(2, 'follower', 4), row(3, 'follower', 4)]);
+ assert.equal(valid.ok, true);
+ const split = checkElectionSafety([row(1, 'leader', 4), row(2, 'leader', 4)]);
+ assert.equal(split.ok, false);
+ assert.equal(split.conflicts[0].term, 4);
+ assert.equal(split.conflicts[0].leaders.length, 2);
+});
+
+test('log matching detects mismatched committed entries across nodes', () => {
+ const okRes = checkLogMatching([
+  { node_id: 'node1', entries: [{ index: 1, term: 1, kind: 'noop', committed: true }, { index: 2, term: 1, kind: 'command', operation: 'PUT', key: 'a', committed: true }] },
+  { node_id: 'node2', entries: [{ index: 1, term: 1, kind: 'noop', committed: true }, { index: 2, term: 1, kind: 'command', operation: 'PUT', key: 'a', committed: true }] }
+ ]);
+ assert.equal(okRes.ok, true);
+ assert.equal(okRes.checkedIndices, 2);
+
+ const badRes = checkLogMatching([
+  { node_id: 'node1', entries: [{ index: 2, term: 1, kind: 'command', operation: 'PUT', key: 'a', committed: true }] },
+  { node_id: 'node2', entries: [{ index: 2, term: 2, kind: 'command', operation: 'PUT', key: 'a', committed: true }] }
+ ]);
+ assert.equal(badRes.ok, false);
+ assert.equal(badRes.mismatches[0].index, 2);
+});
+
+test('computePercentiles handles empty and populated nanosecond arrays', () => {
+ assert.deepEqual(computePercentiles([]), { count: 0, minNs: 0, p50Ns: 0, p95Ns: 0, p99Ns: 0, maxNs: 0, avgNs: 0 });
+ const stats = computePercentiles([100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
+ assert.equal(stats.count, 10);
+ assert.equal(stats.minNs, 100);
+ assert.equal(stats.p50Ns, 500);
+ assert.equal(stats.p95Ns, 1000);
+ assert.equal(stats.maxNs, 1000);
+ assert.equal(stats.avgNs, 550);
+});
+
+test('buildTopologyModel derives nodes and real recent edges without fabricating links', () => {
+ const now = Date.parse('2026-12-03T15:00:05Z');
+ const rows = [
+  row(1, 'leader', 2, { commit_index: 5, last_applied: 5 }),
+  row(2, 'follower', 2, { commit_index: 5, last_applied: 5 }),
+  { peer: { id: '3' } }
+ ];
+ const events = [
+  { node_id: '1', peer_id: '2', type: 'append_entries_sent', timestamp: '2026-12-03T15:00:04Z' },
+  { node_id: '1', peer_id: '3', type: 'rpc_error', timestamp: '2026-12-03T15:00:00Z' } // stale (>4s)
+ ];
+ const topo = buildTopologyModel(rows, events, now, 4000);
+ assert.equal(topo.nodes.length, 3);
+ assert.equal(topo.nodes[0].state, 'leader');
+ assert.equal(topo.nodes[2].state, 'offline');
+ assert.equal(topo.edges.length, 1);
+ assert.equal(topo.edges[0].kind, 'replication');
+});
+
+test('formatVerificationReportMarkdown produces structured table', () => {
+ const md = formatVerificationReportMarkdown({
+  generatedAt: '2026-12-03T15:00:00Z',
+  overall: 'PASSED',
+  passedCount: 2,
+  totalCount: 2,
+  clusterSummary: 'node1 leader term 1',
+  checks: [{ name: 'Election Safety', status: 'PASS', durationMs: 12, evidence: '1 leader in term 1' }]
+ });
+ assert.match(md, /PASSED/);
+ assert.match(md, /Election Safety \| PASS \| 12/);
+});
+
+test('classifyMessageEvent maps response ACKs from responder back to requester and separates directional edges', () => {
+ const hbOut = classifyMessageEvent({ node_id: 'node1', peer_id: 'node2', type: 'heartbeat_sent', term: 2 });
+ assert.equal(hbOut.from, 'node1');
+ assert.equal(hbOut.to, 'node2');
+ assert.equal(hbOut.direction, 'request');
+
+ const repAck = classifyMessageEvent({ node_id: 'node1', peer_id: 'node2', type: 'append_entries_response', term: 2, attributes: { success: true, matched_index: 9 } });
+ assert.equal(repAck.from, 'node2');
+ assert.equal(repAck.to, 'node1');
+ assert.equal(repAck.direction, 'ack');
+ assert.equal(repAck.code, 'ACK');
+
+ const now = Date.parse('2026-12-03T15:00:05Z');
+ const topo = buildTopologyModel(
+  [row(1, 'leader', 2, { peers: [...peers, { id: '4', learner: true }] }), { peer: { id: '4', learner: true }, status: { role: 'follower', term: 2, peers: [...peers, { id: '4', learner: true }] } }],
+  [
+   { node_id: '1', peer_id: '4', type: 'append_entries_sent', timestamp: '2026-12-03T15:00:04Z' },
+   { node_id: '1', peer_id: '4', type: 'append_entries_response', timestamp: '2026-12-03T15:00:04.100Z', attributes: { success: true } }
+  ],
+  now,
+  4500
+ );
+ assert.equal(topo.nodes[1].state, 'learner');
+ assert.equal(topo.edges.length, 2);
+ assert.equal(topo.edges[0].from, '1');
+ assert.equal(topo.edges[1].from, '4');
+ assert.equal(topo.summary.quorumLost, true);
+});
+
+test('membershipHint identifies retired IDs, learner sync lag, and unsafe removals', () => {
+ const leader = row(1, 'leader', 4, { peers: [...peers, { id: '4', learner: true }], commit_index: 12, last_applied: 12 });
+ leader.diagnostics = { LastIndex: 12, retired_ids: ['retired-node'], peer_progress: { '4': { match_index: 10, next_index: 11, learner: true } } };
+ const learner = row(4, 'follower', 4, { commit_index: 12, last_applied: 12 });
+ const retiredHint = membershipHint([leader, row(2, 'follower', 4), row(3, 'follower', 4), learner, { peer: { id: 'retired-node' }, status: { role: 'follower', term: 1, peers } }], 'retired-node');
+ assert.equal(retiredHint.state, 'retired');
+ assert.equal(retiredHint.canJoin, false);
+
+ // Even when learner reports last_applied=12, leader peer_progress match_index=10 gates promotion until caught up.
+ assert.equal(readyToPromote([leader, learner], '4'), false);
+ const syncHint = membershipHint([leader, learner], '4');
+ assert.equal(syncHint.state, 'learner_syncing');
+
+ // Unsafe voter removal when node 3 is offline: removing node 2 leaves 1/2 voters online (<2 required).
+ const unsafeRemove = membershipHint([leader, row(2, 'follower', 4), { peer: { id: '3' } }], '2');
+ assert.equal(unsafeRemove.state, 'voter_quorum_risk');
+ assert.equal(unsafeRemove.canRemove, false);
+
+ // Retired node is marked retired in topology model.
+ const topo = buildTopologyModel([leader, { peer: { id: 'retired-node' }, status: { role: 'follower', term: 1, peers } }], [], Date.now());
+ assert.equal(topo.nodes[1].state, 'retired');
 });

@@ -78,13 +78,29 @@ func serve(ctx context.Context, c config) error {
 		}
 		client := &transport.Client{}
 		defer client.Close()
-		node, err = raft.NewNode(raft.Config{ID: c.id, Peers: peers, Storage: disk, StateMachine: state.NewStore(), Transport: client, SnapshotEntries: c.snapshotEntries, Joining: c.joining, Logger: slog.New(slog.NewJSONHandler(os.Stderr, nil))})
+		bus := raft.NewEventBus(4096)
+		defer bus.Close()
+		traces := observability.NewTraceStore(512)
+		stopTraces := traces.AttachBus(bus)
+		defer stopTraces()
+		var outbound raft.Transport = client
+		var faults *transport.Faults
+		if c.faults {
+			faults = &transport.Faults{Client: client}
+			outbound = faults
+		}
+		node, err = raft.NewNode(raft.Config{ID: c.id, Peers: peers, Storage: disk, StateMachine: state.NewStore(), Transport: outbound, SnapshotEntries: c.snapshotEntries, Joining: c.joining, Logger: slog.New(slog.NewJSONHandler(os.Stderr, nil)), Events: bus})
 		if err != nil {
 			return err
 		}
 		defer node.Stop()
 		adapter.Handler = node
-		handler = observability.Handler(node, c.dataDir, api.NewRaftHandler(node))
+		handler = observability.Handler(node, c.dataDir, api.NewRaftHandler(node, traces), observability.WithWAL(disk), observability.WithEventBus(bus), observability.WithTraceStore(traces))
+		if faults != nil {
+			faults.Server = node
+			adapter.Handler = faults.Inbound()
+			handler = demo.NodeFaultHandler(handler, faults)
+		}
 	}
 	if c.demo {
 		mux := http.NewServeMux()
@@ -100,13 +116,17 @@ func serve(ctx context.Context, c config) error {
 				if e != nil {
 					return e
 				}
-				manager, err = demo.OpenLocalNodes(exe, c.demoNodeSeed, c.demoNodeDir)
+				var supervised []raft.Peer
+				if c.demoSeedDataDir != "" {
+					supervised = peers
+				}
+				manager, err = demo.OpenSupervisedNodes(exe, c.demoNodeSeed, c.demoNodeDir, c.demoSeedDataDir, supervised)
 				if err != nil {
 					return err
 				}
 				defer manager.Close()
 			}
-			demoHandler = demo.NewClusterHandler(state.NewStore(), peers, manager)
+			demoHandler = demo.ClusterConsole(ctx, state.NewStore(), peers, manager, true, c.faults)
 		}
 		mux.Handle("/demo/", demoHandler)
 		mux.Handle("/", handler)

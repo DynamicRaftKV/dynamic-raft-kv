@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/storage"
 )
@@ -53,6 +54,7 @@ func (n *Node) takeSnapshotLocked() error {
 	if n.applied == n.baseLocked() {
 		return nil
 	}
+	snapStart := time.Now()
 	data, err := n.c.StateMachine.Snapshot()
 	if err != nil {
 		return n.haltLocked(fmt.Errorf("raft snapshot: %w", err))
@@ -70,20 +72,44 @@ func (n *Node) takeSnapshotLocked() error {
 		config = configuration(n.c.Peers)
 	}
 	s := storage.Snapshot{LastIncludedIndex: n.applied, LastIncludedTerm: n.entryLocked(n.applied).Term, Configuration: config, Data: data}
-	if err = n.c.Storage.InstallSnapshot(s, true); err != nil {
+	installStart := time.Now()
+	err = n.c.Storage.InstallSnapshot(s, true)
+	installDur := time.Since(installStart)
+	if err != nil {
+		n.emitLocked("error", "storage_error", "", "", installDur, err, map[string]any{"operation": "install_snapshot", "snapshot_index": s.LastIncludedIndex})
 		return n.haltLocked(err)
 	}
+	n.emitLocked("wal", "wal_snapshot_installed", "", "", installDur, nil, map[string]any{"snapshot_index": s.LastIncludedIndex, "data_bytes": len(s.Data)})
 	n.publishSnapshotLocked(s, true)
 	n.eventLocked("snapshot_created", "snapshot_index", s.LastIncludedIndex)
-	if err = n.c.Storage.Compact(s.LastIncludedIndex); err != nil {
+	compactStart := time.Now()
+	err = n.c.Storage.Compact(s.LastIncludedIndex)
+	compactDur := time.Since(compactStart)
+	if err != nil {
+		n.emitLocked("error", "storage_error", "", "", compactDur, err, map[string]any{"operation": "compact", "snapshot_index": s.LastIncludedIndex})
 		return n.haltLocked(err)
 	}
+	n.walCompact.record(compactDur)
+	totalDur := time.Since(snapStart)
+	n.snapshotDuration.record(totalDur)
+	n.emitLocked("wal", "wal_compacted", "", "", compactDur, nil, map[string]any{"through_index": s.LastIncludedIndex})
+	n.emitLocked("snapshot", "snapshot_created", "", "", totalDur, nil, map[string]any{"snapshot_index": s.LastIncludedIndex, "data_bytes": len(s.Data)})
 	return nil
 }
 func (n *Node) publishSnapshotLocked(s storage.Snapshot, retain bool) {
 	var suffix []storage.Entry
 	if retain {
 		suffix = copyEntries(n.log[s.LastIncludedIndex-n.baseLocked()+1:])
+	}
+	for idx := range n.proposalAt {
+		if idx <= s.LastIncludedIndex || !retain {
+			delete(n.proposalAt, idx)
+		}
+	}
+	for idx := range n.requestIDs {
+		if idx <= s.LastIncludedIndex || !retain {
+			delete(n.requestIDs, idx)
+		}
 	}
 	n.log = append([]storage.Entry{{Index: s.LastIncludedIndex, Term: s.LastIncludedTerm}}, suffix...)
 	n.snapshot = copySnapshot(&s)
@@ -157,6 +183,7 @@ func (n *Node) InstallSnapshot(ctx context.Context, r InstallSnapshotRequest) (I
 	t.snapshot.Data = append(t.snapshot.Data, s.Data...)
 	next := uint64(len(t.snapshot.Data))
 	if !r.Done {
+		n.emitLocked("snapshot", "snapshot_chunk_received", r.LeaderID, "", 0, nil, map[string]any{"snapshot_index": s.LastIncludedIndex, "offset": r.Offset, "chunk_bytes": len(s.Data)})
 		return resp(true, next, nil)
 	}
 	s = t.snapshot
@@ -169,18 +196,32 @@ func (n *Node) InstallSnapshot(ctx context.Context, r InstallSnapshotRequest) (I
 	}
 	// Restore validates atomically. A subsequent persistence failure halts the
 	// node before acknowledgement; restart recovers only the durable generation.
+	snapStart := time.Now()
 	if err := n.c.StateMachine.Restore(s.Data); err != nil {
 		return resp(false, 0, err)
 	}
-	if err := n.c.Storage.InstallSnapshot(s, retain); err != nil {
+	installStart := time.Now()
+	err := n.c.Storage.InstallSnapshot(s, retain)
+	installDur := time.Since(installStart)
+	if err != nil {
+		n.emitLocked("error", "storage_error", r.LeaderID, "", installDur, err, map[string]any{"operation": "install_snapshot", "snapshot_index": s.LastIncludedIndex})
 		return resp(false, 0, n.haltLocked(err))
 	}
+	n.emitLocked("wal", "wal_snapshot_installed", "", "", installDur, nil, map[string]any{"snapshot_index": s.LastIncludedIndex, "retain": retain, "data_bytes": len(s.Data)})
 	n.publishSnapshotLocked(s, retain)
 	n.commit, n.applied = s.LastIncludedIndex, s.LastIncludedIndex
 	n.eventLocked("snapshot_installed", "snapshot_index", s.LastIncludedIndex)
-	if err := n.c.Storage.Compact(s.LastIncludedIndex); err != nil {
+	compactStart := time.Now()
+	err = n.c.Storage.Compact(s.LastIncludedIndex)
+	compactDur := time.Since(compactStart)
+	if err != nil {
+		n.emitLocked("error", "storage_error", r.LeaderID, "", compactDur, err, map[string]any{"operation": "compact", "snapshot_index": s.LastIncludedIndex})
 		return resp(false, 0, n.haltLocked(err))
 	}
+	n.walCompact.record(compactDur)
+	totalDur := time.Since(snapStart)
+	n.emitLocked("wal", "wal_compacted", "", "", compactDur, nil, map[string]any{"through_index": s.LastIncludedIndex})
+	n.emitLocked("snapshot", "snapshot_installed", r.LeaderID, "", totalDur, nil, map[string]any{"snapshot_index": s.LastIncludedIndex, "data_bytes": len(s.Data), "retain": retain})
 	return resp(true, next, nil)
 }
 
@@ -189,6 +230,9 @@ func (n *Node) sendSnapshot(ctx context.Context, p Peer, term uint64, snapshot *
 	if snapshot == nil {
 		return
 	}
+	n.mu.Lock()
+	n.emitLocked("snapshot", "snapshot_send_started", p.ID, "", 0, nil, map[string]any{"snapshot_index": snapshot.LastIncludedIndex, "data_bytes": len(snapshot.Data)})
+	n.mu.Unlock()
 	for offset := 0; ; {
 		end := offset + snapshotChunkBytes
 		if end > len(snapshot.Data) {
@@ -197,9 +241,20 @@ func (n *Node) sendSnapshot(ctx context.Context, p Peer, term uint64, snapshot *
 		chunk := *snapshot
 		chunk.Data = snapshot.Data[offset:end]
 		rpc, cancel := n.rpcContext(ctx)
+		n.mu.Lock()
+		n.installSnapshotSent++
+		n.mu.Unlock()
+		start := time.Now()
 		r, err := n.c.Transport.SendInstallSnapshot(rpc, p, InstallSnapshotRequest{Term: term, LeaderID: n.c.ID, Snapshot: chunk, Offset: uint64(offset), Done: end == len(snapshot.Data)})
+		dur := time.Since(start)
 		cancel()
 		n.mu.Lock()
+		if err != nil {
+			n.installSnapshotFailed++
+			n.emitLocked("error", "rpc_error", p.ID, "", dur, err, map[string]any{"rpc": "InstallSnapshot", "offset": offset})
+		} else {
+			n.emitLocked("snapshot", "snapshot_chunk_sent", p.ID, "", dur, nil, map[string]any{"snapshot_index": snapshot.LastIncludedIndex, "offset": offset, "chunk_bytes": len(chunk.Data), "done": end == len(snapshot.Data), "accepted": r.Accepted})
+		}
 		if err == nil && r.Term > n.hard.Term {
 			n.followLocked(r.Term, "")
 		}
@@ -208,6 +263,7 @@ func (n *Node) sendSnapshot(ctx context.Context, p Peer, term uint64, snapshot *
 			if snapshot.LastIncludedIndex > n.match[p.ID] {
 				n.match[p.ID], n.next[p.ID] = snapshot.LastIncludedIndex, snapshot.LastIncludedIndex+1
 			}
+			n.emitLocked("snapshot", "snapshot_send_finished", p.ID, "", 0, nil, map[string]any{"snapshot_index": snapshot.LastIncludedIndex})
 			n.advanceLocked()
 		}
 		n.mu.Unlock()

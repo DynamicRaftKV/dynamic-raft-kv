@@ -25,7 +25,7 @@ recovered on restart. Stop the script with Ctrl-C; it stops the processes it own
 
 Live snapshots and WAL recovery happen in the backend. The console does not add
 a bulk listing endpoint, metrics that are not implemented, arbitrary snapshot
-restoration, or simulated process failure. The optional manager kills and restarts real, console-created processes. Node failures/elections become visible
+restoration, or simulated process failure. The optional manager kills and restarts real, console-managed processes. Node failures/elections become visible
 when an actual node process stops. PID files identify the locally launched nodes;
 restart a node with the same flags/data directory, retaining `--join` for node4.
 
@@ -45,7 +45,7 @@ four cards; practical capacity is limited by this machine, ports and resources.
 
 See [the step-by-step demonstration](frontend-demonstration.md).
 
-Only console-created children have process controls. Existing processes are not
+Only console-managed children have process controls. Existing processes are not
 adopted or killed. A normal console shutdown stops its children; enabled children
 restart with their saved identities, ports and data when the console reopens.
 An explicitly crashed child stays stopped until Restart process is selected.
@@ -56,3 +56,31 @@ ports produce an error; they are never silently changed.
 
 The manager is a local development convenience, not a distributed orchestrator.
 Docker Compose remains a separate deployment/acceptance path.
+
+### Fault Lab
+
+For a fault-enabled Windows session, stop the previous demo from its launcher,
+then run these commands from the Go module directory in a fresh PowerShell window.
+
+```powershell
+go build -o bin/raftkv.exe ./cmd/raftkv
+$env:RAFTKV_DEMO_FAULTS = '1'
+.\scripts\run-local-demo.ps1
+```
+
+On Unix, rebuild the local binary and run
+`RAFTKV_DEMO_FAULTS=1 bash scripts/run-local-demo.sh`. The console and nodes
+read this setting at startup and require HTTP bound to 127.0.0.1.
+
+In **Fault Lab**, select a follower, set the duration, and click **Partition node**.
+This blocks incoming and outgoing Raft RPCs on that node. HTTP status stays
+reachable. In a healthy three-voter cluster, issue a PUT and compare applied
+indices. Click **Heal all faults** and watch the follower catch up.
+
+For one-way loss or latency, select a source node and outbound destination,
+then set the drop percentage, base delay, and maximum random extra delay.
+Each node holds one rule. A new rule replaces it, and each rule expires after
+1–120 seconds. Heal All contacts every configured and managed peer. The console
+reports any peer that fails to acknowledge. Restarting a node clears its rule.
+
+The local demo launchers use `--demo-seed-data-dir data/demo-cluster` to supervise the three bootstrap voters and the fourth join candidate. Seed data and assigned ports survive crash and restart. Console-only deployments can omit this flag to keep externally launched peers outside process supervision.

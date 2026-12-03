@@ -46,6 +46,7 @@ type Config struct {
 	MaxUncommittedEntries, MaxUncommittedBytes uint64
 	MaxPendingProposals                        int
 	Logger                                     *slog.Logger
+	Events                                     EventSink
 }
 
 type proposalResult struct {
@@ -56,28 +57,35 @@ type proposalResult struct {
 // Node serializes transitions, persistence and application. It never calls the
 // transport while holding mu. Callbacks from storage/application must not reenter.
 type Node struct {
-	mu                                                   sync.Mutex
-	c                                                    Config
-	peers                                                map[string]Peer
-	members, baseMembers, appliedMembers                 membershipConfig
-	configIndex                                          uint64
-	accepted, rejected, timedOut, elections, leaderships uint64
-	rng                                                  *rand.Rand
-	hard                                                 storage.HardState
-	log                                                  []storage.Entry // slot zero is the snapshot boundary sentinel
-	snapshot                                             *storage.Snapshot
-	incoming                                             *snapshotTransfer
-	role                                                 Role
-	leader                                               string
-	commit, applied                                      uint64
-	elapsed, deadline, heartbeat                         int
-	next, match                                          map[string]uint64
-	inflight                                             map[string]bool
-	pending                                              map[uint64]chan proposalResult
-	err                                                  error
-	running                                              bool
-	life                                                 context.Context
-	cancel                                               context.CancelFunc
+	mu                                                          sync.Mutex
+	c                                                           Config
+	peers                                                       map[string]Peer
+	members, baseMembers, appliedMembers                        membershipConfig
+	configIndex                                                 uint64
+	accepted, rejected, timedOut, elections, leaderships        uint64
+	appendEntriesSent, appendEntriesFailed, heartbeatsSent      uint64
+	requestVoteSent, installSnapshotSent, installSnapshotFailed uint64
+	walHardState, walAppend, walCompact                         TimingMetric
+	snapshotDuration, commitLatency, electionDuration           TimingMetric
+	electionStart                                               time.Time
+	proposalAt                                                  map[uint64]time.Time
+	requestIDs                                                  map[uint64]string
+	rng                                                         *rand.Rand
+	hard                                                        storage.HardState
+	log                                                         []storage.Entry // slot zero is the snapshot boundary sentinel
+	snapshot                                                    *storage.Snapshot
+	incoming                                                    *snapshotTransfer
+	role                                                        Role
+	leader                                                      string
+	commit, applied                                             uint64
+	elapsed, deadline, heartbeat                                int
+	next, match                                                 map[string]uint64
+	inflight                                                    map[string]bool
+	pending                                                     map[uint64]chan proposalResult
+	err                                                         error
+	running                                                     bool
+	life                                                        context.Context
+	cancel                                                      context.CancelFunc
 }
 
 var _ RaftNode = (*Node)(nil)
@@ -191,7 +199,7 @@ func NewNode(c Config) (*Node, error) {
 		c.Seed = rand.Int63()
 	}
 	life, cancel := context.WithCancel(context.Background())
-	n := &Node{c: c, peers: peers, rng: rand.New(rand.NewSource(c.Seed)), hard: r.HardState, log: append([]storage.Entry{{}}, copyEntries(r.Entries)...), role: Follower, next: map[string]uint64{}, match: map[string]uint64{}, inflight: map[string]bool{}, pending: map[uint64]chan proposalResult{}, life: life, cancel: cancel}
+	n := &Node{c: c, peers: peers, rng: rand.New(rand.NewSource(c.Seed)), hard: r.HardState, log: append([]storage.Entry{{}}, copyEntries(r.Entries)...), role: Follower, next: map[string]uint64{}, match: map[string]uint64{}, inflight: map[string]bool{}, pending: map[uint64]chan proposalResult{}, proposalAt: map[uint64]time.Time{}, requestIDs: map[uint64]string{}, life: life, cancel: cancel}
 	n.snapshot = copySnapshot(r.Snapshot)
 	if r.Snapshot != nil {
 		n.log[0] = storage.Entry{Index: base, Term: r.Snapshot.LastIncludedTerm}
@@ -201,6 +209,7 @@ func NewNode(c Config) (*Node, error) {
 	n.setMembershipLocked(members, configIndex)
 	n.resetElectionLocked()
 	n.eventLocked("recovered")
+	n.emitLocked("lifecycle", "node_recovered", "", "", 0, nil, map[string]any{"snapshot_index": base, "recovered_entries": len(r.Entries)})
 	return n, nil
 }
 
@@ -227,22 +236,41 @@ func (n *Node) failPendingLocked(err error) {
 func (n *Node) haltLocked(err error) error {
 	if n.err == nil {
 		n.eventLocked("stopped", "error", err.Error())
+		cat := "lifecycle"
+		if !errors.Is(err, ErrStopped) {
+			cat = "error"
+		}
+		n.emitLocked(cat, "node_stopped", "", "", 0, err, nil)
 		n.err = err
 		n.role = Follower
 		n.leader = ""
 		n.cancel()
 		n.failPendingLocked(err)
+		clear(n.proposalAt)
+		clear(n.requestIDs)
 	}
 	return n.err
 }
 func (n *Node) saveLocked(h storage.HardState) error {
-	if err := n.c.Storage.SaveHardState(h); err != nil {
+	prevTerm := n.hard.Term
+	start := time.Now()
+	err := n.c.Storage.SaveHardState(h)
+	dur := time.Since(start)
+	if err != nil {
+		n.emitLocked("error", "storage_error", "", "", dur, err, map[string]any{"operation": "save_hard_state"})
 		return n.haltLocked(fmt.Errorf("raft hard state: %w", err))
 	}
+	n.walHardState.record(dur)
 	n.hard = h
+	if h.Term > prevTerm {
+		n.emitLocked("election", "term_changed", "", "", 0, nil, map[string]any{"previous_term": prevTerm, "term": h.Term})
+	}
+	n.emitLocked("wal", "wal_hard_state_saved", "", "", dur, nil, map[string]any{"voted_for": h.VotedFor})
 	return nil
 }
 func (n *Node) followLocked(term uint64, leader string) error {
+	prevRole := n.role
+	prevLeader := n.leader
 	changed := n.role != Follower || n.leader != leader || term > n.hard.Term
 	if term > n.hard.Term {
 		n.incoming = nil
@@ -254,6 +282,7 @@ func (n *Node) followLocked(term uint64, leader string) error {
 	n.leader = leader
 	if changed {
 		n.eventLocked("follower")
+		n.emitLocked("lifecycle", "node_role_changed", leader, "", 0, nil, map[string]any{"previous_role": prevRole, "new_role": Follower, "previous_leader": prevLeader})
 	}
 	n.failPendingLocked(ErrNotLeader)
 	return nil
@@ -265,6 +294,7 @@ func (n *Node) appendLocked(es []storage.Entry) error {
 	var members membershipConfig
 	var index uint64
 	var err error
+	replacedConflict := es[0].Index <= n.lastLocked()
 	if es[0].Index == n.lastLocked()+1 {
 		members, index, err = replayMembership(n.members, es)
 		if index == 0 {
@@ -280,11 +310,32 @@ func (n *Node) appendLocked(es []storage.Entry) error {
 	if err != nil {
 		return err
 	}
-	if err := n.c.Storage.Append(copyEntries(es)); err != nil {
+	start := time.Now()
+	err = n.c.Storage.Append(copyEntries(es))
+	dur := time.Since(start)
+	if err != nil {
+		n.emitLocked("error", "storage_error", "", "", dur, err, map[string]any{"operation": "append", "first_index": es[0].Index, "count": len(es)})
 		return n.haltLocked(fmt.Errorf("raft append: %w", err))
+	}
+	n.walAppend.record(dur)
+	if replacedConflict {
+		for idx := range n.proposalAt {
+			if idx >= es[0].Index {
+				delete(n.proposalAt, idx)
+			}
+		}
+		for idx := range n.requestIDs {
+			if idx >= es[0].Index {
+				delete(n.requestIDs, idx)
+			}
+		}
 	}
 	n.log = append(n.log[:es[0].Index-n.baseLocked()], copyEntries(es)...)
 	n.setMembershipLocked(members, index)
+	firstIdx := es[0].Index
+	lastIdx := es[len(es)-1].Index
+	n.emitLocked("wal", "wal_entries_appended", "", "", dur, nil, map[string]any{"first_index": firstIdx, "last_index": lastIdx, "count": len(es)})
+	n.emitLocked("replication", "log_appended", "", "", 0, nil, map[string]any{"first_index": firstIdx, "last_index": lastIdx, "count": len(es), "replaced_conflict": replacedConflict})
 	return nil
 }
 func (n *Node) hasQuorumLocked(yes func(string) bool) bool {
@@ -364,6 +415,7 @@ func (n *Node) Run(ctx context.Context) error {
 		return err
 	}
 	n.running = true
+	n.emitLocked("lifecycle", "node_started", "", "", 0, nil, map[string]any{"tick_interval_ms": n.c.TickInterval.Milliseconds()})
 	n.mu.Unlock()
 	defer n.Stop()
 	t := time.NewTicker(n.c.TickInterval)

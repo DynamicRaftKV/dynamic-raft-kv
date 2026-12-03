@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -40,10 +42,45 @@ func TestLocalNodeOwnershipPortsAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-	wrapper := filepath.Join(root, "child.sh")
-	if err = os.WriteFile(wrapper, []byte("#!/bin/sh\nRAFTKV_SUPERVISOR_CHILD=1 exec "+quote(exe)+" -test.run=^TestLocalNodeChild$ -- \"$@\"\n"), 0700); err != nil {
-		t.Fatal(err)
+	var wrapper string
+	if runtime.GOOS == "windows" {
+		src := filepath.Join(root, "child_stub.go")
+		wrapper = filepath.Join(root, "child.exe")
+		stub := `package main
+
+import (
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+)
+
+func main() {
+	id := flag.String("node-id", "", "")
+	addr := flag.String("http-addr", "", "")
+	flag.Bool("join", false, "")
+	flag.String("cluster-config", "", "")
+	flag.String("data-dir", "", "")
+	flag.String("grpc-addr", "", "")
+	flag.Parse()
+	_ = http.ListenAndServe(*addr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "{\"id\":%q}", *id)
+	}))
+	os.Exit(1)
+}
+`
+		if err = os.WriteFile(src, []byte(stub), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, buildErr := exec.Command("go", "build", "-o", wrapper, src).CombinedOutput(); buildErr != nil {
+			t.Fatalf("build windows test child: %v (%s)", buildErr, out)
+		}
+	} else {
+		quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+		wrapper = filepath.Join(root, "child.sh")
+		if err = os.WriteFile(wrapper, []byte("#!/bin/sh\nRAFTKV_SUPERVISOR_CHILD=1 exec "+quote(exe)+" -test.run=^TestLocalNodeChild$ -- \"$@\"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	dir := filepath.Join(root, "managed")
 	m, err := OpenLocalNodes(wrapper, seed, dir)
