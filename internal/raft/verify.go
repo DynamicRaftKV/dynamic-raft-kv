@@ -320,6 +320,49 @@ func CheckStateMachineSafety(views []NodeSafetyView, appliedOracle map[uint64]st
 	return nil
 }
 
+// CheckLeaderAppendOnly verifies Raft's Leader Append-Only invariant: while leading in
+// a given term, a leader never overwrites or deletes existing log entries, only appending new ones.
+func CheckLeaderAppendOnly(views []NodeSafetyView, leaderLogs map[string]map[uint64]storage.Entry) error {
+	for _, v := range views {
+		if v.Stopped || v.Role != Leader {
+			continue
+		}
+		key := fmt.Sprintf("%s@%d", v.ID, v.Term)
+		recorded, ok := leaderLogs[key]
+		if !ok {
+			recorded = map[uint64]storage.Entry{}
+			leaderLogs[key] = recorded
+		}
+		for idx, prev := range recorded {
+			if idx <= v.BaseIndex {
+				if v.Snapshot == nil || v.Snapshot.LastIncludedIndex < idx {
+					return fmt.Errorf("leader append-only violated: leader %s (term %d) removed index %d below base %d without snapshot", v.ID, v.Term, idx, v.BaseIndex)
+				}
+				continue
+			}
+			if idx > v.LastIndex {
+				return fmt.Errorf("leader append-only violated: leader %s (term %d) truncated log at index %d (last=%d)", v.ID, v.Term, idx, v.LastIndex)
+			}
+			got := v.Entries[idx-v.BaseIndex]
+			if got.Term != prev.Term || got.Kind != prev.Kind || !bytes.Equal(got.Data, prev.Data) {
+				return fmt.Errorf("leader append-only violated: leader %s (term %d) overwrote entry at index %d", v.ID, v.Term, idx)
+			}
+		}
+		for i := 1; i < len(v.Entries); i++ {
+			e := v.Entries[i]
+			if _, exists := recorded[e.Index]; !exists {
+				recorded[e.Index] = storage.Entry{
+					Index: e.Index,
+					Term:  e.Term,
+					Kind:  e.Kind,
+					Data:  append([]byte(nil), e.Data...),
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // memStorage is a fast, deterministic in-memory storage.Storage implementation for simulation.
 type memStorage struct {
 	mu      sync.Mutex
@@ -493,6 +536,7 @@ type simCluster struct {
 	disks           []storage.Storage
 	stores          []*state.Store
 	leadersByTerm   map[uint64]string
+	leaderLogs      map[string]map[uint64]storage.Entry
 	committedOracle map[uint64]storage.Entry
 	appliedOracle   map[uint64]storage.Entry
 	ticks           int
@@ -513,6 +557,7 @@ func newSimCluster(count int, seed int64, voterOverride []bool) (*simCluster, er
 		disks:           make([]storage.Storage, count),
 		stores:          make([]*state.Store, count),
 		leadersByTerm:   map[uint64]string{},
+		leaderLogs:      map[string]map[uint64]storage.Entry{},
 		committedOracle: map[uint64]storage.Entry{},
 		appliedOracle:   map[uint64]storage.Entry{},
 		termsSeen:       map[uint64]bool{},
@@ -607,6 +652,12 @@ func (sc *simCluster) auditSafety() error {
 	}
 	if len(sc.leadersByTerm) > prevLeaders {
 		sc.electionsSeen += len(sc.leadersByTerm) - prevLeaders
+	}
+	if sc.leaderLogs == nil {
+		sc.leaderLogs = map[string]map[uint64]storage.Entry{}
+	}
+	if err := CheckLeaderAppendOnly(views, sc.leaderLogs); err != nil {
+		return err
 	}
 	if err := CheckLogMatching(views); err != nil {
 		return err
@@ -810,7 +861,7 @@ func (sc *simCluster) verifyAllStoresEqual(indices ...int) error {
 	return nil
 }
 
-// RunVerificationSuite executes all 12 Phase 6 Raft safety and fault checks deterministically.
+// RunVerificationSuite executes all 13 Phase 6 Raft safety and fault checks deterministically.
 func RunVerificationSuite(ctx context.Context, cfg VerificationConfig) VerificationReport {
 	if cfg.Seed == 0 {
 		cfg.Seed = 20261204
@@ -839,6 +890,7 @@ func RunVerificationSuite(ctx context.Context, cfg VerificationConfig) Verificat
 		Rounds:      cfg.Rounds,
 		Invariants: map[string]bool{
 			"election_safety":       false,
+			"leader_append_only":    false,
 			"log_matching":          false,
 			"leader_completeness":   false,
 			"state_machine_safety":  false,
@@ -1622,6 +1674,56 @@ func RunVerificationSuite(ctx context.Context, cfg VerificationConfig) Verificat
 			"packets_dropped": simStats.PacketsDropped,
 			"final_commit":    l.Status().CommitIndex,
 		}, nil
+	})
+
+	// 13. Leader Append-Only
+	runCheck("leader_append_only", "Leader Append-Only", "safety", func() (string, map[string]any, error) {
+		sc, err := newSimCluster(5, cfg.Seed+1313, nil)
+		if err != nil {
+			return "", nil, err
+		}
+		defer sc.stop()
+		li, l1, err := sc.tickUntilLeader(ctx, 40)
+		if err != nil {
+			return "", nil, err
+		}
+		for i := 0; i < 3; i++ {
+			if _, err := sc.proposeKV(ctx, li, "PUT", fmt.Sprintf("lao_%d", i), "ok"); err != nil {
+				return "", nil, err
+			}
+		}
+		t1 := l1.Status().Term
+		// Isolate old leader while proposing an uncommitted write, verifying it only appends during its term.
+		sc.isolateSet([]int{li})
+		pctx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+		_, _ = l1.Propose(pctx, []byte(`{"op":"PUT","key":"lao_iso","value":"temp"}`))
+		cancel()
+		if err := sc.syncCluster(ctx, 4); err != nil {
+			return "", nil, err
+		}
+		l2Idx, l2, err := sc.tickUntilNewLeader(ctx, t1, map[int]bool{li: true}, 55)
+		if err != nil {
+			return "", nil, err
+		}
+		sc.net.mu.Lock()
+		sc.net.dropPct = 15
+		sc.net.mu.Unlock()
+		for i := 0; i < 5; i++ {
+			if _, err := sc.proposeKV(ctx, l2Idx, "PUT", fmt.Sprintf("lao_t2_%d", i), "ok"); err != nil {
+				return "", nil, err
+			}
+		}
+		if err := l2.TakeSnapshot(); err != nil {
+			return "", nil, err
+		}
+		sc.healAll()
+		if err := sc.syncCluster(ctx, 12); err != nil {
+			return "", nil, err
+		}
+		report.Invariants["leader_append_only"] = true
+		return fmt.Sprintf("Verified monotonic append-only logs across %d leader terms (%d safety audits, last index %d, compacted at %d).",
+				len(sc.leaderLogs), sc.safetyAudits, l2.Diagnostics().LastIndex, l2.InspectSnapshot().LastIncludedIndex),
+			map[string]any{"leader_terms": len(sc.leaderLogs), "audits": sc.safetyAudits, "last_index": l2.Diagnostics().LastIndex}, nil
 	})
 
 	report.Simulation = simStats

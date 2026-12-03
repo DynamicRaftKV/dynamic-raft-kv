@@ -151,6 +151,13 @@ func runDurableCluster(t *testing.T, dynamic, majorityLoss bool) {
 		defer resp.Body.Close()
 		if resp.StatusCode != 200 {
 			data, _ := io.ReadAll(resp.Body)
+			for _, p := range peers {
+				if stResp, stErr := client.Get(p.HTTPAddress + "/cluster/status"); stErr == nil {
+					stBody, _ := io.ReadAll(stResp.Body)
+					stResp.Body.Close()
+					t.Logf("status %s: %s", p.ID, stBody)
+				}
+			}
 			t.Fatalf("put %s: %s %s", key, resp.Status, data)
 		}
 	}
@@ -201,21 +208,50 @@ func runDurableCluster(t *testing.T, dynamic, majorityLoss bool) {
 				start(i)
 			}
 		}
-		// Restarting peers can first expose an old leader report before the
-		// higher-term election settles. Wait for a successful consensus read,
-		// not merely a role observation, before declaring recovery.
+		// Wait until every restarted peer is reachable and agrees on one term/leader,
+		// then confirm quorum with a consensus read before issuing the recovery write.
 		for {
-			first = leader()
-			response, err := client.Get(peers[first].HTTPAddress + "/kv/before-kill")
-			if err == nil {
-				var result state.Result
-				decodeErr := json.NewDecoder(response.Body).Decode(&result)
-				response.Body.Close()
-				if response.StatusCode == http.StatusOK {
-					if decodeErr != nil || !result.Found || result.Value != "retained" {
-						t.Fatal("acknowledged data changed after quorum recovery", result, decodeErr)
-					}
+			settled := true
+			var term uint64
+			var agreedLeader string
+			for idx, p := range peers[:3] {
+				if commands[idx] == nil {
+					settled = false
 					break
+				}
+				stResp, stErr := client.Get(p.HTTPAddress + "/cluster/status")
+				if stErr != nil {
+					settled = false
+					break
+				}
+				var st raft.NodeStatus
+				decErr := json.NewDecoder(stResp.Body).Decode(&st)
+				stResp.Body.Close()
+				if decErr != nil || st.LeaderID == "" || st.Role == raft.Candidate {
+					settled = false
+					break
+				}
+				if term == 0 {
+					term = st.Term
+					agreedLeader = st.LeaderID
+				} else if st.Term != term || st.LeaderID != agreedLeader {
+					settled = false
+					break
+				}
+			}
+			if settled {
+				first = leader()
+				response, err := client.Get(peers[first].HTTPAddress + "/kv/before-kill")
+				if err == nil {
+					var result state.Result
+					decodeErr := json.NewDecoder(response.Body).Decode(&result)
+					response.Body.Close()
+					if response.StatusCode == http.StatusOK {
+						if decodeErr != nil || !result.Found || result.Value != "retained" {
+							t.Fatal("acknowledged data changed after quorum recovery", result, decodeErr)
+						}
+						break
+					}
 				}
 			}
 			select {

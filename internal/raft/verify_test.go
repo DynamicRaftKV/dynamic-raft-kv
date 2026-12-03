@@ -19,13 +19,16 @@ func TestPhase6VerificationSuitePassesAndProducesReports(t *testing.T) {
 		Rounds:      16,
 		DropRatePct: 15,
 	})
-	if report.Overall != "PASSED" || report.FailedCount != 0 || report.TotalCount != 12 {
+	if report.Overall != "PASSED" || report.FailedCount != 0 || report.TotalCount != 13 {
 		t.Fatalf("verification suite failed: overall=%s passed=%d/%d checks=%+v", report.Overall, report.PassedCount, report.TotalCount, report.Checks)
 	}
 	for inv, ok := range report.Invariants {
 		if !ok {
 			t.Fatalf("invariant %q did not pass", inv)
 		}
+	}
+	if !report.Invariants["leader_append_only"] {
+		t.Fatal("leader_append_only invariant missing")
 	}
 	if report.Simulation.TicksExecuted == 0 || report.Simulation.SafetyChecksRun == 0 {
 		t.Fatalf("unexpected simulation telemetry: %+v", report.Simulation)
@@ -39,7 +42,7 @@ func TestPhase6VerificationSuitePassesAndProducesReports(t *testing.T) {
 	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
 		t.Fatalf("unmarshal JSON report: %v", err)
 	}
-	if decoded.TotalCount != 12 || decoded.Seed != 20261204 {
+	if decoded.TotalCount != 13 || decoded.Seed != 20261204 {
 		t.Fatalf("unexpected decoded JSON report: %+v", decoded)
 	}
 
@@ -48,6 +51,7 @@ func TestPhase6VerificationSuitePassesAndProducesReports(t *testing.T) {
 		"# Dynamic Raft KV — Phase 6 Verification Report",
 		"**PASSED**",
 		"`election_safety`",
+		"`leader_append_only`",
 		"`log_matching`",
 		"`leader_completeness`",
 		"`state_machine_safety`",
@@ -133,5 +137,38 @@ func TestPhase6SafetyInvariantCheckersCatchViolations(t *testing.T) {
 	}, map[uint64]storage.Entry{})
 	if err == nil {
 		t.Fatal("expected state machine safety error for diverged store state")
+	}
+
+	// 5. Leader append-only violation: leader overwriting or truncating an earlier logged entry.
+	leaderLogHistory := map[string]map[uint64]storage.Entry{}
+	initialLeader := []NodeSafetyView{{
+		ID: "n1", Role: Leader, Term: 2, BaseIndex: 0, LastIndex: 2,
+		Entries: []storage.Entry{
+			{Index: 0},
+			{Index: 1, Term: 2, Kind: storage.EntryNoop},
+			{Index: 2, Term: 2, Kind: storage.EntryCommand, Data: []byte("original")},
+		},
+	}}
+	if err = CheckLeaderAppendOnly(initialLeader, leaderLogHistory); err != nil {
+		t.Fatalf("unexpected initial leader append-only error: %v", err)
+	}
+	if err = CheckLeaderAppendOnly([]NodeSafetyView{{
+		ID: "n1", Role: Leader, Term: 2, BaseIndex: 0, LastIndex: 2,
+		Entries: []storage.Entry{
+			{Index: 0},
+			{Index: 1, Term: 2, Kind: storage.EntryNoop},
+			{Index: 2, Term: 2, Kind: storage.EntryCommand, Data: []byte("OVERWRITTEN")},
+		},
+	}}, leaderLogHistory); err == nil {
+		t.Fatal("expected leader append-only error when entry overwritten")
+	}
+	if err = CheckLeaderAppendOnly([]NodeSafetyView{{
+		ID: "n1", Role: Leader, Term: 2, BaseIndex: 0, LastIndex: 1,
+		Entries: []storage.Entry{
+			{Index: 0},
+			{Index: 1, Term: 2, Kind: storage.EntryNoop},
+		},
+	}}, leaderLogHistory); err == nil {
+		t.Fatal("expected leader append-only error when log truncated without snapshot")
 	}
 }

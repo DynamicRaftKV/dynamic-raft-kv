@@ -58,7 +58,7 @@ func TestPhase6VerificationEndpointJSONAndMarkdown(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
 		t.Fatal(err)
 	}
-	if !res.Isolated || res.Overall != "PASSED" || res.TotalCount != 12 || res.PassedCount != 12 || res.Seed != 2026 {
+	if !res.Isolated || res.Overall != "PASSED" || res.TotalCount != 13 || res.PassedCount != 13 || res.Seed != 2026 {
 		t.Fatalf("unexpected verification result: %+v", res)
 	}
 	if !strings.Contains(res.MarkdownReport, "# Dynamic Raft KV — Phase 6 Verification Report") {
