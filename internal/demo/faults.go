@@ -106,9 +106,11 @@ func registerFaultRoutes(mux *http.ServeMux, client *http.Client, statusClient *
 		}
 		data, _ := json.Marshal(in.FaultRule)
 		var failed []string
+		var healed []string
+		var offlineSkipped []string
 		count := 0
 		for _, p := range peers() {
-			if in.Action != "heal" && p.ID != in.Node {
+			if (in.Action != "heal" || in.Node != "") && p.ID != in.Node {
 				continue
 			}
 			count++
@@ -120,22 +122,38 @@ func registerFaultRoutes(mux *http.ServeMux, client *http.Client, statusClient *
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := client.Do(req)
 			if err != nil {
-				failed = append(failed, p.ID)
+				// Cluster-wide heal skips already-stopped processes cleanly (offline nodes retain zero transport faults),
+				// whereas targeted fault injection/healing must fail loudly if the target peer is unreachable.
+				if in.Action == "heal" && in.Node == "" {
+					offlineSkipped = append(offlineSkipped, p.ID)
+				} else {
+					failed = append(failed, p.ID)
+				}
 				continue
 			}
 			resp.Body.Close()
 			if resp.StatusCode != 200 {
 				failed = append(failed, fmt.Sprintf("%s (HTTP %d)", p.ID, resp.StatusCode))
+				continue
 			}
+			healed = append(healed, p.ID)
 		}
 		if count == 0 {
 			fail(w, 400, errors.New("unknown target node"))
 			return
 		}
-		if len(failed) > 0 {
+		if len(failed) > 0 || (in.Action == "heal" && in.Node == "" && len(healed) == 0) {
+			if len(failed) == 0 {
+				failed = offlineSkipped
+			}
 			fail(w, 502, fmt.Errorf("fault control unconfirmed on %s", strings.Join(failed, ", ")))
 			return
 		}
-		reply(w, 200, []byte(`{"ok":true}`))
+		out, _ := json.Marshal(map[string]any{
+			"ok":              true,
+			"healed":          healed,
+			"offline_skipped": offlineSkipped,
+		})
+		reply(w, 200, out)
 	})
 }

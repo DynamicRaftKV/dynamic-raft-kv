@@ -22,6 +22,7 @@
   <script src="topology.js" defer></script>
   <script src="observability-ui.js" defer></script>
   <script src="lab-ui.js" defer></script>
+  <script src="guided-demo.js" defer></script>
 </head>
 
 <body>
@@ -129,6 +130,7 @@
             Data lives in memory and resets when the server stops. Durable Raft runs separately in the Live cluster
             view.</span><button class="text-button" id="switch-to-cluster-btn" data-view="cluster" type="button" hidden
             style="margin-left:auto;white-space:nowrap">Open Live Cluster →</button></div>
+        <div class="notice" id="guided-demo-dock" hidden><span class="notice-symbol">★</span><span id="guided-demo-dock-text">Guided Demo idle.</span><button class="text-button" id="guided-demo-dock-cluster" type="button" style="margin-left:auto;white-space:nowrap">Back to Demo Controls →</button></div>
 
         <!-- VIEW: LIVE CLUSTER (Modules 1, 2, 4 summary, 6) -->
         <section class="view" id="view-cluster" hidden>
@@ -137,10 +139,25 @@
               <h2>Your cluster, live.</h2>
               <p>Topology, replication lag, consensus KV operations, and dynamic joint-consensus membership.</p>
             </div>
-            <div class="inline-actions"><button class="button secondary" id="cluster-refresh">Refresh
+            <div class="inline-actions"><button class="button primary" id="guided-demo-launch-btn" type="button">Guided 11-step demo</button><button class="button secondary" id="cluster-refresh">Refresh
                 status</button><button class="button secondary" data-view="observability" type="button">Open SSE &amp;
                 Traces →</button></div>
           </div>
+          <section class="card spaced" id="guided-demo-card">
+            <div class="card-heading">
+              <div><h2>Phase 8 — Guided 11-step demonstration</h2><span class="subdued">Runs reproducible live election, CRUD, SSE trace, learner promotion, crash failover, partition/heal reconciliation, WAL/snapshot, durability, verification &amp; benchmark checks with safe recovery.</span></div>
+              <div class="inline-actions">
+                <span id="guided-demo-status" class="status-tag">Ready (11 steps)</span>
+                <button class="button primary" id="guided-demo-run-all" type="button">Run all 11 steps</button>
+                <button class="button secondary" id="guided-demo-next" type="button">Step next</button>
+                <button class="button secondary" id="guided-demo-stop" type="button" disabled>Stop</button>
+                <button class="button secondary" id="guided-demo-recover" type="button">Safe recover &amp; reset</button>
+                <button class="button secondary" id="guided-demo-export-json" type="button" disabled>Evidence JSON</button>
+                <button class="button secondary" id="guided-demo-export-md" type="button" disabled>Evidence Markdown</button>
+              </div>
+            </div>
+            <div id="guided-demo-steps"></div>
+          </section>
           <div class="stats">
             <div class="stat"><span>Current leader</span><strong id="cluster-leader">—</strong><small
                 id="cluster-term">Waiting for election</small></div>
@@ -573,22 +590,50 @@
                   probe</span>
               </div>
               <form id="perf-workload-form" class="card-body">
-                <label>Workload mix <select id="perf-mix">
+                <label>Scenario <select id="perf-scenario">
+                    <option value="healthy">Healthy cluster</option>
+                    <option value="partitioned_follower">Partitioned follower</option>
+                    <option value="artificial_latency">Artificial network latency</option>
+                    <option value="compare_all">Compare Healthy vs Partition vs Latency</option>
+                  </select></label>
+                <label style="margin-top:10px">Workload mix <select id="perf-mix">
                     <option value="put_get">PUT + GET pairs</option>
                     <option value="put_only">PUT writes only</option>
                     <option value="get_only">GET reads only</option>
+                    <option value="mixed_crud">Mixed CRUD (PUT / GET / DELETE)</option>
                   </select></label>
-                <label style="margin-top:10px">Operations count <input id="perf-count" type="number" min="1" max="100"
-                    value="20"></label>
-                <label style="margin-top:10px">Concurrency <input id="perf-concurrency" type="number" min="1" max="8"
-                    value="2"></label>
-                <button class="button primary" id="perf-run-btn" type="submit" style="margin-top:14px">Run measured
-                  workload</button>
-                <p class="subdued" id="perf-run-status" style="margin-top:10px">Measures real end-to-end HTTP requests
-                  to the elected leader via /demo/api/cluster/command.</p>
+                <div class="showcase-grid-3" style="margin-top:10px;gap:8px">
+                  <label>Operations (1–200)<input id="perf-count" type="number" min="1" max="200" value="40"></label>
+                  <label>Concurrency (1–16)<input id="perf-concurrency" type="number" min="1" max="16" value="4"></label>
+                  <label>Artificial delay ms<input id="perf-delay-ms" type="number" min="0" max="250" value="40"></label>
+                </div>
+                <div class="inline-actions" style="margin-top:14px">
+                  <button class="button primary" id="perf-run-btn" type="submit">Run measured workload</button>
+                  <button class="button secondary" id="perf-compare-btn" type="button">Compare all 3</button>
+                  <button class="button secondary" id="perf-cancel-btn" type="button" disabled>Cancel</button>
+                </div>
+                <p class="subdued" id="perf-run-status" style="margin-top:10px">Measures concurrent KV throughput, P50/P95/P99 latencies, timeouts, WAL, commit, and replication deltas on dedicated bench keys.</p>
               </form>
             </section>
           </div>
+
+          <section class="card spaced" id="perf-bench-card" style="margin-top:16px">
+            <div class="card-heading">
+              <div><h2>Benchmark comparison &amp; WAL / replication impact</h2><span class="subdued">Healthy vs partitioned follower vs artificial network latency using dedicated keys with automatic cleanup</span></div>
+              <div class="inline-actions">
+                <span id="perf-bench-status" class="status-tag">Ready</span>
+                <button class="button secondary" id="perf-export-json" type="button" disabled>Download JSON</button>
+                <button class="button secondary" id="perf-export-md" type="button" disabled>Download Markdown</button>
+              </div>
+            </div>
+            <div class="log-table-wrap">
+              <table>
+                <thead><tr><th>Scenario</th><th>Throughput</th><th>Success %</th><th>Fail / Timeout</th><th>P50 / P95 / P99 (ms)</th><th>Commit / WAL Avg</th><th>Election Last</th><th>AE Sent / Failed &Delta;</th><th>vs Healthy</th></tr></thead>
+                <tbody id="perf-compare-table"><tr><td colspan="9" class="subdued">Run a workload or "Compare all 3" to measure Healthy vs Partitioned vs Artificial Latency performance.</td></tr></tbody>
+              </table>
+            </div>
+            <pre id="perf-report-preview" class="report-pre" style="margin-top:12px">// Run a benchmark to generate Markdown comparison results.</pre>
+          </section>
         </section>
 
         <!-- VIEW: VERIFICATION (Module 10) -->

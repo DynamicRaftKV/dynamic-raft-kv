@@ -2,6 +2,8 @@
 (function () {
  let capabilities = { local_processes: false };
  let lastReport = null;
+ let lastBenchReport = null;
+ let benchAbortController = null;
 
  function fmtMs(ns) {
   if (!ns || ns <= 0) return '0.00 ms';
@@ -27,6 +29,9 @@
   }
   if ($('verify-backend-cap')) {
    $('verify-backend-cap').textContent = capabilities.verification_suite ? 'Live + Backend Suite' : 'Live Checks (Phase 6 suite pending)';
+  }
+  if ($('perf-runner-badge')) {
+   $('perf-runner-badge').textContent = capabilities.benchmark_runner ? 'Backend + Live Telemetry' : 'Browser HTTP probe';
   }
  }
 
@@ -170,9 +175,135 @@
   });
  }
 
+ function renderBenchmarkReport(rep) {
+  lastBenchReport = rep;
+  const tbody = $('perf-compare-table'), st = $('perf-bench-status'), pre = $('perf-report-preview');
+  const runs = rep?.runs || [];
+  const cmpByScenario = new Map((rep?.comparisons || []).map(c => [c.compared_scenario, c]));
+  const nonSkipped = runs.filter(r => !r.skipped);
+  const firstRun = nonSkipped[0];
+  if ($('perf-throughput') && firstRun) {
+   $('perf-throughput').textContent = `${Number(firstRun.throughput_ops_sec || 0).toFixed(1)} req/s`;
+  }
+  if ($('perf-workload-note') && firstRun) {
+   $('perf-workload-note').textContent = `${firstRun.succeeded}/${firstRun.operations} ok (${Number(firstRun.success_rate_pct || 0).toFixed(1)}%) · P50 ${firstRun.p50_ms}ms · P95 ${firstRun.p95_ms}ms · P99 ${firstRun.p99_ms}ms · ${rep.cleaned_keys ?? 0} keys cleaned`;
+  }
+  if (st) {
+   const label = rep.cancelled ? 'CANCELLED' : `${nonSkipped.length}/${runs.length} scenarios (${rep.cleaned_keys ?? 0} cleaned)`;
+   st.textContent = label;
+   st.className = 'status-tag ' + (rep.cancelled ? 'failed' : 'passed');
+  }
+  if (tbody) {
+   tbody.replaceChildren();
+   for (const run of runs) {
+    const tr = document.createElement('tr');
+    if (run.skipped) {
+     tr.append(
+      clusterText('td', run.label || run.scenario),
+      clusterText('td', 'SKIPPED', 'subdued'),
+      clusterText('td', '—'),
+      clusterText('td', '—'),
+      clusterText('td', '—'),
+      clusterText('td', '—'),
+      clusterText('td', '—'),
+      clusterText('td', '—'),
+      clusterText('td', run.skip_reason || 'Skipped', 'subdued')
+     );
+     tbody.append(tr);
+     continue;
+    }
+    const d = run.diagnostics || {};
+    const cmp = cmpByScenario.get(run.scenario);
+    const cmpText = cmp
+     ? `${cmp.throughput_delta_pct >= 0 ? '+' : ''}${Number(cmp.throughput_delta_pct).toFixed(1)}% · P95 ${cmp.p95_delta_ms >= 0 ? '+' : ''}${Number(cmp.p95_delta_ms).toFixed(2)}ms`
+     : (runs.length > 1 ? 'Baseline' : '—');
+    tr.append(
+     clusterText('td', run.label || run.scenario),
+     clusterText('td', `${Number(run.throughput_ops_sec || 0).toFixed(1)} ops/s`, 'mono'),
+     clusterText('td', `${Number(run.success_rate_pct || 0).toFixed(1)}% (${run.succeeded}/${run.operations})`, 'mono'),
+     clusterText('td', `${run.failed ?? 0} / ${run.timeouts ?? 0}`, 'mono'),
+     clusterText('td', `${run.p50_ms} / ${run.p95_ms} / ${run.p99_ms}`, 'mono'),
+     clusterText('td', `${d.commit_latency_avg_ms ?? 0}ms / ${d.wal_append_avg_ms ?? 0}ms`, 'mono'),
+     clusterText('td', `${d.election_last_ms ?? 0} ms`, 'mono'),
+     clusterText('td', `${d.append_entries_sent_delta ?? 0} / ${d.append_failed_delta ?? 0}`, 'mono'),
+     clusterText('td', cmpText, 'mono subdued')
+    );
+    tbody.append(tr);
+   }
+  }
+  if (pre) pre.textContent = formatBenchmarkReportMarkdown(rep);
+  if ($('perf-export-json')) $('perf-export-json').disabled = false;
+  if ($('perf-export-md')) $('perf-export-md').disabled = false;
+ }
+
+ async function executeBackendBenchmark(scenarioOverride) {
+  const leader = summarizeCluster(clusterRows || []).leader;
+  if (!leader) { toast('No leader available for workload benchmark.', true); return null; }
+  const scenario = scenarioOverride || $('perf-scenario')?.value || 'healthy';
+  const mix = $('perf-mix')?.value || 'put_get';
+  const operations = Math.min(200, Math.max(1, parseInt($('perf-count')?.value, 10) || 40));
+  const concurrency = Math.min(16, Math.max(1, parseInt($('perf-concurrency')?.value, 10) || 4));
+  const delay_ms = Math.min(250, Math.max(0, parseInt($('perf-delay-ms')?.value, 10) || 40));
+  const btn = $('perf-run-btn'), cmpBtn = $('perf-compare-btn'), cancelBtn = $('perf-cancel-btn'), status = $('perf-run-status');
+  if (btn) btn.disabled = true;
+  if (cmpBtn) cmpBtn.disabled = true;
+  if (cancelBtn) cancelBtn.disabled = false;
+  if (status) status.textContent = `Running ${scenario} (${operations} ops @ concurrency ${concurrency})…`;
+  benchAbortController = new AbortController();
+  try {
+   const resp = await fetch('/demo/api/cluster/benchmark', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scenario, mix, operations, concurrency, delay_ms, jitter_ms: 15, cleanup: true }),
+    signal: benchAbortController.signal
+   });
+   const rep = await resp.json();
+   if (!resp.ok) throw new Error(rep.error || 'Benchmark failed');
+   renderBenchmarkReport(rep);
+   if (status) {
+    const first = (rep.runs || []).find(r => !r.skipped);
+    status.textContent = rep.cancelled
+     ? 'Benchmark cancelled; active faults healed cleanly.'
+     : `Completed ${rep.runs.length} condition(s)${first ? ` · ${first.label}: ${Number(first.throughput_ops_sec).toFixed(1)} ops/s` : ''} · ${rep.cleaned_keys} bench keys cleaned.`;
+   }
+   await refreshPerformance();
+   return rep;
+  } catch (err) {
+   if (err?.name === 'AbortError') {
+    if (status) status.textContent = 'Benchmark aborted cleanly.';
+   } else {
+    if (status) status.textContent = `Benchmark error: ${err.message}`;
+    toast(err.message, true);
+   }
+   return null;
+  } finally {
+   benchAbortController = null;
+   if (btn) btn.disabled = false;
+   if (cmpBtn) cmpBtn.disabled = false;
+   if (cancelBtn) cancelBtn.disabled = true;
+  }
+ }
+
+ window.raftkvRunBenchmark = executeBackendBenchmark;
+
  $('perf-refresh')?.addEventListener('click', refreshPerformance);
+ $('perf-compare-btn')?.addEventListener('click', () => executeBackendBenchmark('compare_all'));
+ $('perf-cancel-btn')?.addEventListener('click', async () => {
+  if (benchAbortController) benchAbortController.abort();
+  try { await request('cluster/benchmark/cancel', {}); } catch (_) {}
+ });
+ $('perf-export-json')?.addEventListener('click', () => {
+  if (lastBenchReport) downloadText('raftkv-benchmark-report.json', 'application/json', JSON.stringify(lastBenchReport, null, 2));
+ });
+ $('perf-export-md')?.addEventListener('click', () => {
+  if (lastBenchReport) downloadText('raftkv-benchmark-report.md', 'text/markdown', formatBenchmarkReportMarkdown(lastBenchReport));
+ });
  $('perf-workload-form')?.addEventListener('submit', async e => {
   e.preventDefault();
+  if (capabilities.benchmark_runner) {
+   await executeBackendBenchmark();
+   return;
+  }
   const leader = summarizeCluster(clusterRows || []).leader;
   if (!leader) { toast('No leader available for workload probe.', true); return; }
   const mix = $('perf-mix').value;
@@ -267,8 +398,8 @@ function renderVerifyResults(report) {
   $('verify-export-md').disabled = false;
  }
 
- $('verify-run-all')?.addEventListener('click', async () => {
-  const btn = $('verify-run-all'); btn.disabled = true;
+ async function runAllVerification() {
+  const btn = $('verify-run-all'); if (btn) btn.disabled = true;
   const checks = [];
   const add = async (name, fn) => {
    const t0 = performance.now();
@@ -395,8 +526,11 @@ function renderVerifyResults(report) {
    backend: backendReport
   };
   renderVerifyResults(lastReport);
-  btn.disabled = false;
- });
+  if (btn) btn.disabled = false;
+  return lastReport;
+ }
+ window.raftkvRunVerification = runAllVerification;
+ $('verify-run-all')?.addEventListener('click', () => { runAllVerification().catch(() => {}); });
 
  $('verify-run-backend')?.addEventListener('click', async () => {
   const btn = $('verify-run-backend'), st = $('verify-sim-status');

@@ -55,6 +55,19 @@ func TestFaultConsoleToNode(t *testing.T) {
 	if gw.Code != 200 || !strings.Contains(gw.Body.String(), `"shape"`) || !strings.Contains(gw.Body.String(), `"drop_percent":25`) {
 		t.Fatalf("expected active fault status, got %d %s", gw.Code, gw.Body.String())
 	}
+
+	// Cluster-wide heal skips offline/retired processes cleanly while healing online peers.
+	muxWithOffline := http.NewServeMux()
+	registerFaultRoutes(muxWithOffline, node.Client(), node.Client(), func() []raft.Peer {
+		return []raft.Peer{{ID: "a", HTTPAddress: node.URL}, {ID: "stopped", HTTPAddress: "http://127.0.0.1:1"}}
+	})
+	hwOffline := httptest.NewRecorder()
+	hReq := httptest.NewRequest("POST", "/demo/api/cluster/faults", strings.NewReader(`{"action":"heal"}`))
+	hReq.Host = "127.0.0.1:8080"
+	muxWithOffline.ServeHTTP(hwOffline, hReq)
+	if hwOffline.Code != 200 || !strings.Contains(hwOffline.Body.String(), `"offline_skipped":["stopped"]`) {
+		t.Fatalf("expected cluster heal to skip offline peer cleanly, got %d %s", hwOffline.Code, hwOffline.Body.String())
+	}
 }
 
 type faultMemHub struct {

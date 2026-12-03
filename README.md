@@ -31,43 +31,41 @@ Dynamic Raft KV
 
 </div>
 
-## Current implementation status — 29 October 2026
+## Current implementation status — 4 December 2026
 
-The standalone KV engine (Stage 2) and fixed-membership Raft core (Stage 3,
-phases 3.1–3.4) are implemented and tested. Stage 4 connects the core to HTTP,
-gRPC and CLI with real TCP tests for 1, 3, 5 and 7 nodes. The demo remains
-memory-only and single-node. Stage 5.1–5.3 adds a synced WAL, durable process
-startup using `--cluster-config`, snapshots, chunked transfer and log compaction.
-Durable nodes checkpoint every 1000 applied entries by default; configure this
-with `--snapshot-entries` (`0` disables periodic capture, not membership checkpoints). See
-[snapshot limits and ordering](docs/adr/0007-snapshots-and-compaction.md).
-Stage 6 now implements durable joint consensus, learner join/catch-up, promotion
-and removal, with core and four-process restart tests. See the
-[membership runbook](docs/stage6-status.md). Remote CI and consensus review remain
-required. Reliability limits, metrics and live UI/Compose integration now have
-implementation and acceptance tests; see [Stages 7–8](docs/stage7-8-status.md). Foundation/interface
-review and the required Raft reviews remain open.
+The standalone KV engine (Stage 2), from-scratch Raft core (Stage 3), gRPC/HTTP/CLI networking (Stage 4), WAL + snapshots + compaction + crash recovery (Stage 5), dynamic joint-consensus membership (Stage 6), observability + fault lab (Stage 7), and interactive 10-module cluster console + Phase 1–8 verification/benchmark/demonstration framework are implemented and locally tested.
 
-See [Stage 3 plan](docs/stage3-plan.md) and [verification and limitations](docs/stage3-status.md).
-See also [Stage 4 progress and next steps](docs/stage4-status.md).
-The [completion plan](docs/completion-plan.md) lists every remaining stage,
-including Docker Compose. [Stage 5 instructions](docs/stage5-status.md) show how
-to launch three durable local processes now without Docker.
-The architecture, distributed quick-start examples and capability descriptions
-below describe the target system, not a currently deployable distributed service.
+- **Observability & Topology:** Real SSE event stream, per-request lifecycle tracing, live RPC animations, WAL frame (`RAFTKV01`) & log commit/snapshot split inspector.
+- **Dynamic Membership & Fault Lab:** Learner admission, snapshot catch-up, joint-consensus promotion, permanent voter removal, node crash/restart supervision, network partition & per-peer delay/jitter/drop injection (`-EnableFaults` / `RAFTKV_DEMO_FAULTS=1`).
+- **Verification & Durability (Phases 5–6):** Disposable temp-directory storage durability suite (`POST /demo/api/cluster/storage/verify`, 9/9 checks) and seeded deterministic Raft consensus/fault simulation suite (`POST /demo/api/cluster/verify`, 13/13 checks including Election Safety, **Leader Append-Only**, Log Matching, Leader Completeness, State Machine Safety, Quorum Commitment, Conflict Repair, Dynamic Membership, Crash Recovery, Concurrent Ops, Network Partitions, Snapshot Recovery, and Multi-Round Deterministic Simulation) with JSON & Markdown export.
+- **Performance & Guided Demo (Phases 7–8):** Bounded concurrent workload runner (`POST /demo/api/cluster/benchmark`, `/benchmark/cancel`) comparing Healthy vs Partitioned Follower vs Artificial Network Latency with JSON/Markdown export, plus an 11-step automated **Guided Demonstration** in Live Cluster with safe fault/process auto-recovery and final evidence export.
 
-To exercise the implemented consensus scenarios:
+> **Verification & CI note:** On Windows, `go vet ./...`, all 9 Go packages (`internal/raft`, `internal/storage`, `internal/state`, `internal/api`, `internal/observability`, `internal/transport`, `cmd/raftctl`, `cmd/raftkv`, `internal/demo`), Node model tests (`29/29`), and headless Edge browser E2E checks pass locally. Running the Go `-race` detector (`make race`) requires a CGO/gcc toolchain on Ubuntu CI (`ubuntu-latest` workflow in `.github/workflows/ci.yml`).
 
-```sh
-go test -v ./internal/raft
-go test -race ./...
+### Quick launch (Fault-Enabled Local Showcase Console)
+
+```powershell
+# Windows (PowerShell)
+go build -o bin/raftkv.exe ./cmd/raftkv
+go build -o bin/raftctl.exe ./cmd/raftctl
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-local-demo.ps1 -EnableFaults
 ```
 
-For the existing standalone UI, run `make demo` and open
-[the local demo](http://127.0.0.1:8080/demo/).
-If the binaries are already built, you can restart it directly with
-`./bin/raftkv --demo --http-addr 127.0.0.1:8080 --grpc-addr 127.0.0.1:9090`.
-Keep that process running; a stopped server makes the page unavailable.
+```sh
+# Linux / macOS
+make build
+RAFTKV_DEMO_FAULTS=1 bash scripts/run-local-demo.sh
+```
+
+Then open **`http://127.0.0.1:8080/demo/#cluster`** (use the served URL, not `file://`).
+
+To run consensus & verification tests directly:
+
+```sh
+go test -v ./internal/raft -run TestPhase6
+go test ./...
+node --test internal/demo/cluster-model.test.cjs internal/demo/process-model.test.cjs
+```
 
 ## 🧠 What is this?
 
@@ -383,10 +381,10 @@ The project is structured as 9 stages, tracked on the [GitHub Project Board](htt
 | **2** | Standalone KV Engine | In-memory KV, deterministic state machine, KV Snapshot/Restore | Implemented and tested |
 | **3** | Raft Core | Election, replication, commit/application, in-process failure tests | Implemented; team review pending |
 | **4** | Networking & Client | gRPC transport, consensus HTTP, follower redirect, CLI | Integrated; Compose acceptance pending |
-| **5** | Durability & Snapshots | WAL, log compaction, InstallSnapshot RPC, crash recovery | 5.1–5.4 defined implementation/fault matrix tested; review and remote CI pending |
-| **6** | Dynamic Membership | Joint consensus, learner nodes, single-server changes | ⏳ Pending |
-| **7** | Reliability & Observability | Chaos testing, fault injection, Prometheus dashboards | ⏳ Pending |
-| **8** | Integration & Evaluation | End-to-end tests, benchmarks, runbooks, presentation | ⏳ Pending |
+| **5** | Durability & Snapshots | WAL, log compaction, InstallSnapshot RPC, crash recovery, durability suite | ✅ Implemented & tested |
+| **6** | Dynamic Membership | Joint consensus, learner nodes, safe admission/promotion/removal | ✅ Implemented & tested |
+| **7** | Reliability & Observability | SSE events, request tracing, Fault Lab, deterministic fault simulator | ✅ Implemented & tested |
+| **8** | Integration, Benchmarks & Demo | Compare-all benchmark runner, 11-step guided demo, E2E browser checks | ✅ Implemented & tested (Ubuntu `-race` CI pending push) |
 | **9** | Stretch Goals | Read leases, pipelining, multi-Raft, TLS | 🔮 Future |
 
 > 📋 View the full breakdown of **39 Epics** and **161 Tasks** on the [**Live Project Board →**](https://github.com/orgs/DynamicRaftKV/projects/3)

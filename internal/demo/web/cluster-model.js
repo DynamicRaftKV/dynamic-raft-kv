@@ -406,6 +406,29 @@ function formatVerificationReportMarkdown(report) {
   return lines.join('\n');
 }
 
+function formatBenchmarkReportMarkdown(report) {
+  if (!report) return '';
+  if (report.markdown_report) return report.markdown_report;
+  const lines = [
+    '# Dynamic Raft KV — Benchmark Report',
+    '',
+    `- **Generated:** ${report.generated_at || new Date().toISOString()}`,
+    `- **Scenario:** ${report.scenario || 'healthy'} · **Mix:** ${report.mix || 'put_get'} · **Ops:** ${report.operations ?? 0} · **Concurrency:** ${report.concurrency ?? 0}`,
+    ''
+  ];
+  lines.push('| Scenario | Throughput (ops/s) | Success % | Fail/Timeout | P50 / P95 / P99 (ms) |');
+  lines.push('|---|---:|---:|---:|---|');
+  for (const run of (report.runs || [])) {
+    if (run.skipped) {
+      lines.push(`| ${run.label || run.scenario} | SKIPPED | — | — | ${run.skip_reason || 'Skipped'} |`);
+      continue;
+    }
+    lines.push(`| ${run.label || run.scenario} | ${(run.throughput_ops_sec ?? 0).toFixed(1)} | ${(run.success_rate_pct ?? 0).toFixed(1)}% | ${run.failed ?? 0} / ${run.timeouts ?? 0} | ${run.p50_ms ?? 0} / ${run.p95_ms ?? 0} / ${run.p99_ms ?? 0} |`);
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
 if (typeof module !== 'undefined') {
   module.exports = {
     activeFault,
@@ -418,6 +441,7 @@ if (typeof module !== 'undefined') {
     computePercentiles,
     classifyMessageEvent,
     buildTopologyModel,
-    formatVerificationReportMarkdown
+    formatVerificationReportMarkdown,
+    formatBenchmarkReportMarkdown
   };
 }

@@ -73,3 +73,23 @@ A retired process continued campaigning with higher terms; leader detection now
 excludes nonmembers from term comparisons while retaining outgoing joint voters.
 Seven dashboard model tests cover this behavior and promotion gating. This is
 local demonstration evidence, not final release acceptance or proof of all faults.
+
+## Automated Phases 5–8 Console Workflows (4 December 2026)
+
+1. **Storage Durability Verification (`Logs & WAL` -> `Run durability suite`):** Executes 9 isolated temp-directory checks covering WAL magic header recovery, partial-write frame trimming, CRC corruption rejection, snapshot installation, log compaction, crash restart, and committed-vs-uncommitted tail isolation without mutating live cluster state.
+2. **Deterministic Raft Verification Center (`Verification` -> `Run all live checks` or `Run simulation suite`):** Runs 7 live checks alongside the 13 backend checks (`Seed` & `Rounds` configurable), explicitly proving Election Safety, **Leader Append-Only**, Log Matching, Leader Completeness, State Machine Safety, Quorum Commitment, Log Conflict Resolution, Dynamic Membership, WAL Crash Recovery, Concurrent Operations, Network Partitions, Snapshot Recovery, and Deterministic Fault Simulation. Downloadable as JSON or Markdown.
+3. **Performance & Stress Benchmarking (`Performance` -> `Compare all 3` / `Run measured workload`):** Executes bounded workloads (`1..200` ops, `1..16` concurrency, `PUT+GET`, `PUT only`, `GET only`, or `Mixed CRUD`) using dedicated self-cleaning `bench-*` keys across **Healthy Cluster**, **Partitioned Follower**, and **Artificial Network Latency (`delay_ms` ± `jitter_ms`)**. Displays throughput, success rate, failures, timeouts, P50/P95/P99 latency, and leader commit/WAL/election/replication deltas, with cancellation (`Cancel`) and JSON/Markdown download.
+4. **Guided 11-Step Automated Demonstration (`Live cluster` -> `Phase 8 — Guided 11-step demonstration`):** Runs or steps interactively (`Run all 11 steps` / `Step next` / `Stop` / `Safe recover & reset`) through:
+   1. Cluster startup & leader election
+   2. Replicated PUT / GET / DELETE
+   3. Live request lifecycle & RPC animations
+   4. Learner admission & promotion
+   5. Leader crash & re-election (then safe temp node cleanup)
+   6. Network partition & minority write rejection
+   7. Partition healing & log reconciliation
+   8. WAL recovery, snapshots & log compaction
+   9. Storage durability verification (9/9)
+   10. Automated Raft invariant verification (13/13)
+   11. Performance benchmarking & final Evidence JSON/Markdown export.
+
+   Any failure or user stop invokes **auto-recovery** to heal injected faults, restart stopped managed nodes, retire any temporary demo member, and clean up `guided-*` keys so the demonstration cluster never stays broken.

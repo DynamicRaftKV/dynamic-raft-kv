@@ -255,3 +255,19 @@ test('formatVerificationReportMarkdown includes Phase 6 backend simulation secti
  assert.match(md, /320 ticks, highest term 9/);
  assert.match(md, /\| Election Safety \| safety \| PASS \| 5 \| 1 leader per term \|/);
 });
+
+test('formatBenchmarkReportMarkdown formats runs cleanly when backend markdown omitted', () => {
+ const { formatBenchmarkReportMarkdown } = require('./web/cluster-model.js');
+ const md = formatBenchmarkReportMarkdown({
+  scenario: 'compare_all',
+  mix: 'put_get',
+  operations: 40,
+  concurrency: 4,
+  runs: [
+   { label: 'Healthy cluster', throughput_ops_sec: 120.5, success_rate_pct: 100, failed: 0, timeouts: 0, p50_ms: 4.1, p95_ms: 8.2, p99_ms: 9.5 },
+   { label: 'Partitioned follower', skipped: true, skip_reason: 'faults off' }
+  ]
+ });
+ assert.match(md, /\| Healthy cluster \| 120\.5 \| 100\.0% \| 0 \/ 0 \| 4\.1 \/ 8\.2 \/ 9\.5 \|/);
+ assert.match(md, /\| Partitioned follower \| SKIPPED \| — \| — \| faults off \|/);
+});

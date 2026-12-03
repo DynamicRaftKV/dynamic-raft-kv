@@ -544,10 +544,10 @@
  $('storage-refresh')?.addEventListener('click', () => refreshStorageInspector());
  $('storage-node-select')?.addEventListener('change', () => refreshStorageInspector());
  $('log-filter-kind')?.addEventListener('change', () => refreshStorageInspector());
- $('storage-verify-btn')?.addEventListener('click', async () => {
+ async function runStorageVerification() {
   const btn = $('storage-verify-btn'), tag = $('storage-verify-status'), box = $('storage-verify-results');
-  if (!btn || !box) return;
-  btn.disabled = true;
+  if (!box) return null;
+  if (btn) btn.disabled = true;
   if (tag) { tag.textContent = 'Running…'; tag.className = 'status-tag'; }
   try {
    const rep = await request('cluster/storage/verify', {});
@@ -567,11 +567,15 @@
     tag.className = 'status-tag ' + (rep.overall === 'PASSED' ? 'passed' : 'failed');
    }
    toast(`Storage verification ${rep.overall}: ${rep.passed_count}/${rep.total_count} checks passed.`);
+   return rep;
   } catch (err) {
    if (tag) { tag.textContent = 'Failed'; tag.className = 'status-tag failed'; }
    toast(err.message, true);
-  } finally { btn.disabled = false; }
- });
+   throw err;
+  } finally { if (btn) btn.disabled = false; }
+ }
+ window.raftkvRunStorageVerify = runStorageVerification;
+ $('storage-verify-btn')?.addEventListener('click', () => { runStorageVerification().catch(() => {}); });
 
  window.addEventListener('raftkv:clusterupdate', ev => syncNodeSelectors(ev.detail?.rows || []));
  window.addEventListener('raftkv:viewchange', ev => {
