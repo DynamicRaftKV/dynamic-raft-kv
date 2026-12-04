@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/raft"
 	"github.com/DynamicRaftKV/dynamic-raft-kv/proto/raftkvpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
@@ -41,7 +43,20 @@ func (c *Client) peer(ctx context.Context, p raft.Peer) (raftkvpb.RaftServiceCli
 	}
 	conn := c.connections[p.GRPCAddress]
 	if conn == nil {
-		options := append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, c.Options...)
+		// Keep reconnect backoff well below Raft's default 1s election timeout so
+		// recovered followers receive heartbeats promptly without spurious elections.
+		options := append([]grpc.DialOption{
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithConnectParams(grpc.ConnectParams{
+				Backoff: backoff.Config{
+					BaseDelay:  40 * time.Millisecond,
+					Multiplier: 1.5,
+					Jitter:     0.2,
+					MaxDelay:   350 * time.Millisecond,
+				},
+				MinConnectTimeout: 500 * time.Millisecond,
+			}),
+		}, c.Options...)
 		var err error
 		conn, err = grpc.NewClient("passthrough:///"+p.GRPCAddress, options...)
 		if err != nil {

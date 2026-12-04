@@ -15,26 +15,33 @@ import (
 	"time"
 
 	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/raft"
+	"github.com/DynamicRaftKV/dynamic-raft-kv/internal/transport"
 )
 
 type clusterStatusRow struct {
-	Peer        raft.Peer         `json:"peer"`
-	Status      *raft.NodeStatus  `json:"status,omitempty"`
-	Error       string            `json:"error,omitempty"`
-	Diagnostics *raft.Diagnostics `json:"diagnostics,omitempty"`
-	Managed     bool              `json:"managed"`
+	Peer        raft.Peer              `json:"peer"`
+	Status      *raft.NodeStatus       `json:"status,omitempty"`
+	Error       string                 `json:"error,omitempty"`
+	Diagnostics *raft.Diagnostics      `json:"diagnostics,omitempty"`
+	Fault       *transport.FaultStatus `json:"fault,omitempty"`
+	Managed     bool                   `json:"managed"`
+	Deletable   bool                   `json:"deletable,omitempty"`
 }
 
 func probeCluster(ctx context.Context, statusClient *http.Client, allPeers func() []raft.Peer, manager *LocalNodes) []clusterStatusRow {
 	peers := allPeers()
 	managed := map[string]bool{}
+	deletable := map[string]bool{}
 	if manager != nil {
 		for _, p := range manager.Peers() {
 			managed[p.ID] = true
+			if manager.CanDelete(p.ID) {
+				deletable[p.ID] = true
+			}
 		}
 	}
 	probe := func(p raft.Peer) clusterStatusRow {
-		item := clusterStatusRow{Peer: p, Managed: managed[p.ID]}
+		item := clusterStatusRow{Peer: p, Managed: managed[p.ID], Deletable: deletable[p.ID]}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(p.HTTPAddress, "/")+"/cluster/status", nil)
 		if req == nil {
 			item.Error = "Invalid configured address"

@@ -97,7 +97,7 @@
    if (ids.includes(cur)) sel.value = cur;
    else if (!keepAll && ids.length > 0) sel.value = ids[0];
   }
-  if (!$('view-storage')?.hidden && ids.length > 0 && $('wal-details')?.textContent.includes('Not loaded')) {
+  if (toolVisible('storage-refresh') && ids.length > 0 && $('wal-details')?.textContent.includes('Not loaded')) {
    refreshStorageInspector();
   }
  }
@@ -106,7 +106,7 @@
   window.recentClusterEvents.push(ev);
   if (window.recentClusterEvents.length > 400) window.recentClusterEvents.shift();
 
-  if (ssePaused || !shouldShowInFeed(ev)) return;
+  if (ssePaused || document.hidden || !toolVisible('sse-feed') || !shouldShowInFeed(ev)) return;
   const feed = $('sse-feed');
   if (!feed) return;
   if (feed.firstElementChild?.classList.contains('subdued')) feed.replaceChildren();
@@ -292,7 +292,7 @@
      }
     } catch (_) { break; }
    }
-   if (!$('view-observability')?.hidden) refreshTraces();
+   if (toolVisible('trace-waterfall')) refreshTraces();
   }
  };
 
@@ -301,17 +301,21 @@
   if (sseSource) { sseSource.close(); sseSource = null; }
   // Always receive real SSE events on the client bus so topology animations reflect
   // actual heartbeats too; #sse-exclude-heartbeats controls the log feed display only.
-  const sinceParam = lastEventId > 0 ? `?since=${lastEventId}` : '';
+  const sinceParam = lastEventId > 0 ? `?since=${lastEventId}` : '?initial=recent';
   const url = `/demo/api/cluster/events${sinceParam}`;
   const statusEl = $('sse-status');
   if (statusEl) { statusEl.textContent = 'Connecting…'; statusEl.className = 'badge info'; }
 
   sseSource = new EventSource(url);
+  let lastBadgeUpdate = -Infinity;
   sseSource.addEventListener('raft_event', e => {
    try {
     const ev = JSON.parse(e.data);
     if (ev.id > lastEventId) lastEventId = ev.id;
-    if (statusEl) { statusEl.textContent = `Live · #${lastEventId}`; statusEl.className = 'badge ok'; }
+    if (statusEl && !document.hidden && toolVisible('sse-feed') && performance.now()-lastBadgeUpdate >= 250) {
+     lastBadgeUpdate = performance.now();
+     statusEl.textContent = `Live · #${lastEventId}`; statusEl.className = 'badge ok';
+    }
     appendEventRow(ev);
     window.liveJourney?.onEvent(ev);
     if (structuralEvents.has(ev.type)) scheduleClusterRefresh();
@@ -460,6 +464,14 @@
    const tbody = $('log-table-body');
    const badge = $('log-summary-badge');
    if (badge) badge.textContent = `${logRes.node_id} · Base ${logRes.base_index} · Last ${logRes.last_index} · Commit ${logRes.commit_index} · Applied ${logRes.last_applied}`;
+   if ($('storage-commit-split')) {
+    const baseIdx = logRes.base_index || 0;
+    const commitIdx = logRes.commit_index || 0;
+    const lastIdx = logRes.last_index || 0;
+    const committedSuffix = Math.max(0, Math.min(commitIdx, lastIdx) - baseIdx);
+    const uncommittedTail = Math.max(0, lastIdx - commitIdx);
+    $('storage-commit-split').textContent = `Compacted in snapshot: 1..${baseIdx} · Committed WAL suffix: ${committedSuffix} · Uncommitted tail: ${uncommittedTail} (${uncommittedTail === 0 ? 'all suffix entries committed' : 'pending quorum commit'})`;
+   }
    if (tbody) {
     tbody.replaceChildren();
     const rows = (logRes.entries || []).filter(e => !kindF || e.kind === kindF);
@@ -536,11 +548,55 @@
  $('storage-refresh')?.addEventListener('click', () => refreshStorageInspector());
  $('storage-node-select')?.addEventListener('change', () => refreshStorageInspector());
  $('log-filter-kind')?.addEventListener('change', () => refreshStorageInspector());
+ async function runStorageVerification() {
+  const btn = $('storage-verify-btn'), tag = $('storage-verify-status'), box = $('storage-verify-results');
+  if (!box) return null;
+  if (btn) btn.disabled = true;
+  if (tag) { tag.textContent = 'Running…'; tag.className = 'status-tag'; }
+  try {
+   const rep = await request('cluster/storage/verify', {});
+   box.replaceChildren();
+   for (const c of (rep.checks || [])) {
+    const row = document.createElement('div'); row.className = 'verify-row';
+    row.append(
+     clusterText('strong', c.name),
+     clusterText('span', c.passed ? 'PASS' : 'FAIL', 'badge ' + (c.passed ? 'ok' : 'err')),
+     clusterText('span', `${c.duration_ms} ms`, 'mono subdued'),
+     clusterText('span', c.passed ? c.evidence : (c.error || 'Failed'), 'subdued')
+    );
+    box.append(row);
+   }
+   if (tag) {
+    tag.textContent = `${rep.overall} (${rep.passed_count}/${rep.total_count} · ${rep.duration_ms} ms)`;
+    tag.className = 'status-tag ' + (rep.overall === 'PASSED' ? 'passed' : 'failed');
+   }
+   toast(`Storage verification ${rep.overall}: ${rep.passed_count}/${rep.total_count} checks passed.`);
+   return rep;
+  } catch (err) {
+   if (tag) { tag.textContent = 'Failed'; tag.className = 'status-tag failed'; }
+   toast(err.message, true);
+   throw err;
+  } finally { if (btn) btn.disabled = false; }
+ }
+ window.raftkvRunStorageVerify = runStorageVerification;
+ $('storage-verify-btn')?.addEventListener('click', () => { runStorageVerification().catch(() => {}); });
 
  window.addEventListener('raftkv:clusterupdate', ev => syncNodeSelectors(ev.detail?.rows || []));
+ window.addEventListener('raftkv:presenttool', () => {
+  if (toolVisible('storage-refresh') && $('storage-node-select').value) refreshStorageInspector();
+  if (toolVisible('trace-waterfall')) refreshTraces();
+  if (toolVisible('sse-feed') && !ssePaused) rerenderFeed();
+ });
  window.addEventListener('raftkv:viewchange', ev => {
-  if (ev.detail?.view === 'observability') refreshTraces();
+  if (ev.detail?.view === 'observability') {
+   if (!ssePaused) rerenderFeed();
+   refreshTraces();
+  }
   if (ev.detail?.view === 'storage') refreshStorageInspector();
+ });
+
+ document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && toolVisible('sse-feed') && !ssePaused) rerenderFeed();
  });
 
  if (location.protocol !== 'file:') {

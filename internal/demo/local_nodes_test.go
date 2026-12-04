@@ -128,6 +128,52 @@ func main() {
 	if reopened.children[a.ID] == nil || reopened.children[b.ID] != nil {
 		t.Fatal("running/stopped intent not recovered")
 	}
+	if !reopened.CanDelete(a.ID) || !reopened.CanDelete(b.ID) || reopened.CanDelete("external") {
+		t.Fatal("unexpected CanDelete result")
+	}
+	// Create a dummy data dir for b to verify disk cleanup alongside running a cleanup.
+	bData := filepath.Join(dir, b.ID)
+	if err = os.MkdirAll(bData, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = reopened.Action(a.ID, "delete"); err != nil {
+		t.Fatalf("delete running local node: %v", err)
+	}
+	if err = reopened.Action(b.ID, "delete"); err != nil {
+		t.Fatalf("delete stopped local node: %v", err)
+	}
+	if _, statErr := os.Stat(bData); !os.IsNotExist(statErr) {
+		t.Fatalf("expected deleted data dir %s removed, got %v", bData, statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, a.ID+".log")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected deleted log removed, got %v", statErr)
+	}
+	reopened.Close()
+	afterDelete, err := OpenLocalNodes(wrapper, seed, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer afterDelete.Close()
+	if len(afterDelete.Peers()) != 0 {
+		t.Fatalf("expected 0 peers after deleting all local nodes, got %+v", afterDelete.Peers())
+	}
+	// Verify configured/seed nodes cannot be deleted from disk.
+	seedOnly := filepath.Join(root, "seed_only.json")
+	seedPeer := raft.Peer{ID: "node1", HTTPAddress: "http://127.0.0.1:18101", GRPCAddress: "127.0.0.1:19101"}
+	if err = os.WriteFile(seedOnly, []byte(`{"peers":[{"id":"node1","http_address":"http://127.0.0.1:18101","grpc_address":"127.0.0.1:19101"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgSup := &LocalNodes{
+		configured: map[string]raft.Peer{"node1": seedPeer},
+		seedIDs:    map[string]bool{"node1": true},
+		records:    []localRecord{{Peer: seedPeer, Enabled: false}},
+	}
+	if cfgSup.CanDelete("node1") {
+		t.Fatal("configured seed node must not be deletable")
+	}
+	if err = cfgSup.Action("node1", "delete"); err == nil {
+		t.Fatal("expected error deleting configured seed node")
+	}
 }
 
 func TestLocalProcessRequestBoundary(t *testing.T) {
@@ -142,6 +188,7 @@ func TestLocalProcessRequestBoundary(t *testing.T) {
 		{"127.0.0.1:8080", `{"action":"create"} {}`, 400},
 		{"127.0.0.1:8080", `{"action":"create","command":"anything"}`, 400},
 		{"127.0.0.1:8080", `{"action":"crash","id":"external"}`, 409},
+		{"127.0.0.1:8080", `{"action":"delete","id":"external"}`, 409},
 	} {
 		r := httptest.NewRequest("POST", "/demo/api/cluster/process", strings.NewReader(tc.body))
 		r.Host = tc.host

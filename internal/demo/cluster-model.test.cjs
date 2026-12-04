@@ -181,7 +181,130 @@ test('membershipHint identifies retired IDs, learner sync lag, and unsafe remova
  assert.equal(unsafeRemove.state, 'voter_quorum_risk');
  assert.equal(unsafeRemove.canRemove, false);
 
- // Retired node is marked retired in topology model.
- const topo = buildTopologyModel([leader, { peer: { id: 'retired-node' }, status: { role: 'follower', term: 1, peers } }], [], Date.now());
- assert.equal(topo.nodes[1].state, 'retired');
+  // Retired node is marked retired in topology model.
+  const topo = buildTopologyModel([leader, { peer: { id: 'retired-node' }, status: { role: 'follower', term: 1, peers } }], [], Date.now());
+  assert.equal(topo.nodes[1].state, 'retired');
+ });
+
+ test('summarizeCluster and buildTopologyModel distinguish online partitioned nodes and update quorum counts', () => {
+  const n1 = row(1, 'leader', 3);
+  const n2 = row(2, 'follower', 3);
+  const n3 = row(3, 'follower', 3);
+  // Partition both followers while keeping HTTP reachable: HTTP=3/3 yet communicating=1/3 -> quorum lost!
+  n2.fault = { active: true, action: 'partition', remaining_ms: 9000 };
+  n3.fault = { active: true, action: 'partition', remaining_ms: 9000 };
+  const sLost = summarizeCluster([n1, n2, n3]);
+  assert.equal(sLost.available, 1);
+  assert.equal(sLost.required, 2);
+  assert.equal(sLost.quorumLost, true);
+  assert.deepEqual(sLost.partitioned, ['2', '3']);
+
+  const topo = buildTopologyModel([n1, n2, n3], [], Date.now());
+  assert.equal(topo.nodes[1].state, 'partitioned');
+  assert.equal(topo.nodes[2].state, 'partitioned');
+
+  // Directed asymmetric link fault between n1 -> n3 with offline n2 keeps communicating=2/3 unless dropped 100%.
+  delete n3.fault;
+  n2.fault = { active: true, action: 'shape', peer: '1', delay_ms: 200, jitter_ms: 50, drop_percent: 25, remaining_ms: 5000 };
+  const sShaped = summarizeCluster([n1, n2, { peer: { id: '3' } }]);
+  assert.equal(sShaped.available, 2);
+  assert.equal(sShaped.quorumLost, false);
+  n2.fault.drop_percent = 100;
+  assert.equal(summarizeCluster([n1, n2, { peer: { id: '3' } }]).quorumLost, true);
+  const shapedTopo = buildTopologyModel([n1, n2, n3], [], Date.now());
+  assert.equal(shapedTopo.faultLinks.length, 1);
+  assert.equal(shapedTopo.faultLinks[0].from, '2');
+  assert.equal(shapedTopo.faultLinks[0].to, '1');
+ });
+
+test('formatVerificationReportMarkdown includes Phase 6 backend simulation section', () => {
+ const md = formatVerificationReportMarkdown({
+  generatedAt: '2026-12-04T00:00:00Z',
+  overall: 'PASSED',
+  passedCount: 7,
+  totalCount: 7,
+  clusterSummary: '3/3 reachable voters.',
+  checks: [{ name: '1. Quorum', status: 'PASS', durationMs: 12, evidence: '3/3 reachable' }],
+  backend: {
+   overall: 'PASSED',
+   passed_count: 12,
+   total_count: 12,
+   duration_ms: 410,
+   seed: 20261204,
+   rounds: 16,
+   simulation: {
+    seed: 20261204,
+    rounds: 16,
+    ticks_executed: 320,
+    highest_term: 9,
+    proposals_committed: 17,
+    proposals_attempted: 17,
+    partitions_injected: 6,
+    packets_dropped: 22,
+    restarts_executed: 2,
+    snapshots_installed: 1,
+    safety_checks_run: 320
+   },
+   checks: [
+    { name: 'Election Safety', category: 'safety', passed: true, duration_ms: 5, evidence: '1 leader per term' }
+   ]
+  }
+ });
+ assert.match(md, /Phase 6 Backend Consensus & Fault Simulation/);
+ assert.match(md, /20261204 \/ 16/);
+ assert.match(md, /320 ticks, highest term 9/);
+ assert.match(md, /\| Election Safety \| safety \| PASS \| 5 \| 1 leader per term \|/);
+});
+
+test('formatBenchmarkReportMarkdown formats runs cleanly when backend markdown omitted', () => {
+ const { canDeleteLocalNode, formatBenchmarkReportMarkdown } = require('./web/cluster-model.js');
+ const md = formatBenchmarkReportMarkdown({
+  scenario: 'compare_all',
+  mix: 'put_get',
+  operations: 40,
+  concurrency: 4,
+  runs: [
+   { label: 'Healthy cluster', throughput_ops_sec: 120.5, success_rate_pct: 100, failed: 0, timeouts: 0, p50_ms: 4.1, p95_ms: 8.2, p99_ms: 9.5 },
+   { label: 'Partitioned follower', skipped: true, skip_reason: 'faults off' }
+  ]
+ });
+ assert.match(md, /\| Healthy cluster \| 120\.5 \| 100\.0% \| 0 \/ 0 \| 4\.1 \/ 8\.2 \/ 9\.5 \|/);
+ assert.match(md, /\| Partitioned follower \| SKIPPED \| — \| — \| faults off \|/);
+});
+
+test('canDeleteLocalNode enforces deletable flag, membership removal order, and quorum safety', () => {
+ const { canDeleteLocalNode } = require('./web/cluster-model.js');
+ const basePeers = [{ id: '1', learner: false }, { id: '2', learner: false }, { id: '3', learner: false }];
+ const n1 = { peer: { id: '1' }, status: { id: '1', role: 'leader', term: 2, peers: basePeers }, deletable: false };
+ const n2 = { peer: { id: '2' }, status: { id: '2', role: 'follower', term: 2, peers: basePeers }, deletable: false };
+ const n3 = { peer: { id: '3' }, status: { id: '3', role: 'follower', term: 2, peers: basePeers }, deletable: false };
+ const local = { peer: { id: 'local-a1' }, status: { id: 'local-a1', role: 'follower', term: 2, peers: basePeers }, deletable: true };
+
+ // Seed node cannot be deleted.
+ assert.equal(canDeleteLocalNode([n1, n2, n3], '2').allowed, false);
+
+ // Unadmitted local-* node deletes directly without membership removal.
+ const direct = canDeleteLocalNode([n1, n2, n3, local], 'local-a1');
+ assert.equal(direct.allowed, true);
+ assert.equal(direct.needsMembershipRemove, false);
+
+ // Admitted local learner requires safe membership removal first.
+ const peersWithLearner = [...basePeers, { id: 'local-a1', learner: true }];
+ const l1 = { ...n1, status: { ...n1.status, peers: peersWithLearner } };
+ const learnerRes = canDeleteLocalNode([l1, n2, n3, local], 'local-a1');
+ assert.equal(learnerRes.allowed, true);
+ assert.equal(learnerRes.needsMembershipRemove, true);
+
+ // Admitted local voter blocked if remaining voters would lack quorum.
+ const peersWithVoter = [...basePeers, { id: 'local-a1', learner: false }];
+ const lv1 = { ...n1, status: { ...n1.status, peers: peersWithVoter } };
+ const n2Down = { peer: { id: '2' } };
+ const n3Down = { peer: { id: '3' } };
+ const blocked = canDeleteLocalNode([lv1, n2Down, n3Down, local], 'local-a1');
+ assert.equal(blocked.allowed, false);
+ assert.equal(blocked.needsMembershipRemove, true);
+
+ // No confirmed leader blocks deleting an active member until leader recovers.
+ const noLeader = canDeleteLocalNode([{ peer: { id: '2' }, status: { role: 'follower', term: 2, peers: peersWithVoter } }, local], 'local-a1');
+ assert.equal(noLeader.allowed, false);
 });

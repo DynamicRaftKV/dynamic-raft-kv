@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 let operation = 'PUT', busy = false, savedSnapshot = null, capturedAt = null;
 const history = [];
 const views = {
+ presenter: ['Experiment guide', 'Choose a case, open its live controls, and record what you presented.'],
  cluster: ['Live cluster', 'Topology, node inspection, replication progress, and dynamic membership.'],
  observability: ['Events & Traces', 'Live SSE Raft event stream and end-to-end PUT / GET / DELETE request lifecycle traces.'],
  storage: ['Logs & WAL', 'Inspect committed/uncommitted Raft log entries, WAL frames, and snapshots.'],
@@ -14,7 +15,12 @@ const views = {
  implementation: ['Implementation', 'A clear view of what is built, verified, and still ahead.'],
  architecture: ['Process visualizer', 'Explore how elections, replication, recovery and membership work.']
 };
-const clusterViews = new Set(['cluster', 'observability', 'storage', 'faults', 'performance', 'verification']);
+const clusterViews = new Set(['presenter', 'cluster', 'observability', 'storage', 'faults', 'performance', 'verification']);
+// Cards can be mounted in their console view or in the active experiment.
+function toolVisible(id) {
+ const view = $(id)?.closest('.view');
+ return !!view && !view.hidden;
+}
 function showView(name) {
  if (!views[name]) name = 'workspace';
  document.querySelectorAll('.view').forEach(el => el.hidden = el.id !== 'view-' + name);
@@ -42,14 +48,24 @@ function toast(message, error = false) {
 }
 async function requestDetailed(path, data, extraHeaders = {}) {
  if (location.protocol === 'file:') throw new Error('Open http://127.0.0.1:8080/demo/ to use the Go engine. The HTML file cannot run commands on its own.');
+ const crashLeader = path==='cluster/process' && data?.action==='crash' ? clusterLeader() : null;
+ const crashStart = crashLeader?.peer.id===data?.id && crashLeader ? Date.now() : 0;
  let response;
  try {
   const headers = data === undefined ? { ...extraHeaders } : { 'Content-Type': 'application/json', ...extraHeaders };
   response = await fetch('/demo/api/' + path, { method: data === undefined ? 'GET' : 'POST', headers, body: data === undefined ? undefined : JSON.stringify(data), signal: AbortSignal.timeout(10000) });
  } catch (_) { throw new Error('The Go demo server is unavailable. Start it with --demo and keep its terminal running, then refresh this page.'); }
  const result = await response.json();
- if (!response.ok) throw new Error(result.error || 'Request failed');
- return { data: result, status: response.status, requestId: response.headers.get('X-Request-ID') || '' };
+ if (!response.ok) {
+  const error = new Error(result.error || 'Request failed');
+  error.status=response.status;error.data=result;throw error;
+ }
+ if (crashStart) window.dispatchEvent(new CustomEvent('raftkv:leadercrash',{detail:{before:crashLeader,start:crashStart}}));
+ const requestId = response.headers.get('X-Request-ID') || '';
+ if (path === 'cluster/command' && ['PUT','DELETE'].includes(data?.operation)) {
+  window.dispatchEvent(new CustomEvent('raftkv:acknowledged', {detail:{...data,requestId}}));
+ }
+ return { data: result, status: response.status, requestId };
 }
 async function request(path, data, extraHeaders) {
  const res = await requestDetailed(path, data, extraHeaders);

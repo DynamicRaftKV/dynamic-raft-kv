@@ -64,12 +64,15 @@ func ClusterConsole(ctx context.Context, sm state.StateMachine, peers []raft.Pee
 	mux := http.NewServeMux()
 	mux.Handle("/", NewHandler(sm))
 	if manager != nil {
-		manager.routes(mux)
+		manager.routesWithHook(mux, obs.ensureWatchers)
 	}
 	obs.routes(mux)
 	if faults {
-		registerFaultRoutes(mux, client, allPeers)
+		registerFaultRoutes(mux, client, statusClient, allPeers)
 	}
+	registerStorageVerificationRoutes(mux)
+	registerVerificationRoutes(mux)
+	registerBenchmarkRoutes(mux, client, statusClient, allPeers, manager, faults)
 	registerMembershipTransitionRoutes(mux, client, statusClient, allPeers, lookup, manager, obs)
 	mux.HandleFunc("GET /demo/api/cluster/capabilities", func(w http.ResponseWriter, r *http.Request) {
 		data, _ := json.Marshal(map[string]bool{
@@ -79,14 +82,18 @@ func ClusterConsole(ctx context.Context, sm state.StateMachine, peers []raft.Pee
 			"request_tracing":        true,
 			"membership_transitions": true,
 			"fault_injection":        faults,
-			"verification_suite":     false,
-			"benchmark_runner":       false,
+			"storage_verification":   true,
+			"verification_suite":     true,
+			"benchmark_runner":       true,
 		})
 		reply(w, 200, data)
 	})
 	mux.HandleFunc("GET /demo/api/cluster/status", func(w http.ResponseWriter, r *http.Request) {
 		obs.ensureWatchers()
 		rows := probeCluster(r.Context(), statusClient, allPeers, manager)
+		if faults {
+			attachClusterFaults(r.Context(), statusClient, rows)
+		}
 		data, _ := json.Marshal(rows)
 		reply(w, 200, data)
 	})

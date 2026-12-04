@@ -1,4 +1,11 @@
+param(
+    [switch]$EnableFaults
+)
+
 $ErrorActionPreference = 'Stop'
+if ($EnableFaults) {
+    $env:RAFTKV_DEMO_FAULTS = '1'
+}
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 

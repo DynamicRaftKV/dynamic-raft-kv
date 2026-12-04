@@ -37,11 +37,13 @@ func TestDemoUsesRealEngineAndRestores(t *testing.T) {
 		"/demo/topology.js",
 		"/demo/observability-ui.js",
 		"/demo/lab-ui.js",
+		"/demo/presenter.js",
 	} {
 		call("GET", asset, "", 200)
 	}
 	html := string(call("GET", "/demo/", "", 200))
 	for _, marker := range []string{
+		"process-scenario",
 		"auto-membership",
 		"cluster-topology-svg",
 		"topo-alert-banner",
@@ -53,11 +55,22 @@ func TestDemoUsesRealEngineAndRestores(t *testing.T) {
 		"sse-feed",
 		"trace-waterfall",
 		"log-table-body",
+		"storage-commit-split",
+		"storage-verify-btn",
 		"wal-details",
 		"fault-process-list",
 		"perf-node-table",
+		"perf-scenario",
+		"perf-compare-table",
+		"perf-export-json",
+		"guided-demo-card",
+		"guided-demo-run-all",
+		"guided-demo-recover",
 		"verify-run-all",
-		"process-diagram",
+		"verify-run-backend",
+		"verify-sim-results",
+		"delete-node",
+		"delete-node-dialog",
 	} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("index.html missing required showcase element %q", marker)

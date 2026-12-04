@@ -84,3 +84,10 @@ Each node holds one rule. A new rule replaces it, and each rule expires after
 reports any peer that fails to acknowledge. Restarting a node clears its rule.
 
 The local demo launchers use `--demo-seed-data-dir data/demo-cluster` to supervise the three bootstrap voters and the fourth join candidate. Seed data and assigned ports survive crash and restart. Console-only deployments can omit this flag to keep externally launched peers outside process supervision.
+
+### Verification, Benchmarks & Guided Demo Endpoints
+
+- **`POST /demo/api/cluster/storage/verify`**: Executes the 9-check disk WAL, corruption, snapshot, and compaction suite in an isolated `t.TempDir`-style temp directory.
+- **`POST /demo/api/cluster/verify`**: Runs the 13-check Raft consensus & seeded deterministic fault simulator (`seed`, `rounds`, `drop_rate_pct`, `?format=markdown`).
+- **`POST /demo/api/cluster/benchmark` & `/demo/api/cluster/benchmark/cancel`**: Bounded concurrent KV load generator comparing `healthy`, `partitioned_follower`, `artificial_latency`, and `compare_all` (`1..200` ops, `1..16` concurrency, `0..250` ms artificial delay, automatic fault heal and `bench-*` key cleanup, JSON/Markdown download).
+- **Guided 11-step demo (`#cluster`)**: Interactive controller chaining cluster startup, KV CRUD, SSE traces, temporary learner join/promote, leader crash failover, minority partition/heal, WAL/snapshot inspection, durability verification, invariant verification, and benchmark evidence export with **Safe recover & reset**.

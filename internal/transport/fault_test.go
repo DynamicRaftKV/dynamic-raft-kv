@@ -17,6 +17,9 @@ func TestDemoFaultRules(t *testing.T) {
 		}
 	}
 	configure(FaultRule{Action: "partition", Peer: "b", TTL: 1})
+	if st := f.Active(); !st.Active || st.Action != "partition" || st.Peer != "b" || st.RemainingMS <= 0 {
+		t.Fatalf("expected active partition status, got %+v", st)
+	}
 	for _, inbound := range []bool{true, false} {
 		if f.before(ctx, "b", inbound) == nil || f.before(ctx, "c", inbound) != nil {
 			t.Fatal("partition must isolate only the selected peer in both directions")
@@ -29,6 +32,9 @@ func TestDemoFaultRules(t *testing.T) {
 	if err := f.before(ctx, "b", true); err != nil {
 		t.Fatal("expired partition", err)
 	}
+	if st := f.Active(); st.Active {
+		t.Fatalf("expected expired fault to clear Active(), got %+v", st)
+	}
 	configure(FaultRule{Action: "shape", Peer: "b", Drop: 100, TTL: 5})
 	if f.before(ctx, "b", false) == nil || f.before(ctx, "b", true) != nil || f.before(ctx, "c", false) != nil {
 		t.Fatal("expected directed loss")
@@ -40,6 +46,9 @@ func TestDemoFaultRules(t *testing.T) {
 		t.Fatal("delay ignored deadline")
 	}
 	configure(FaultRule{Action: "heal"})
+	if st := f.Active(); st.Active {
+		t.Fatalf("expected heal to clear Active(), got %+v", st)
+	}
 	if err := f.before(timed, "b", false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("heal ignored cancelled context")
 	}
