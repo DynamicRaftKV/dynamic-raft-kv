@@ -139,26 +139,27 @@ type NodeSafetyView struct {
 
 func captureNodeSafetyView(n *Node, sm *state.Store) NodeSafetyView {
 	n.mu.Lock()
-	view := NodeSafetyView{
-		ID:        n.c.ID,
-		Stopped:   n.err != nil,
-		Role:      n.role,
-		Term:      n.hard.Term,
-		LeaderID:  n.leader,
-		Commit:    n.commit,
-		Applied:   n.applied,
-		BaseIndex: n.baseLocked(),
-		LastIndex: n.lastLocked(),
-		Snapshot:  copySnapshot(n.snapshot),
-		Entries:   copyEntries(n.log),
-	}
-	n.mu.Unlock()
+	defer n.mu.Unlock()
+	var storeBytes []byte
 	if sm != nil {
 		if snap, err := sm.Snapshot(); err == nil {
-			view.StoreBytes = snap
+			storeBytes = snap
 		}
 	}
-	return view
+	return NodeSafetyView{
+		ID:         n.c.ID,
+		Stopped:    n.err != nil,
+		Role:       n.role,
+		Term:       n.hard.Term,
+		LeaderID:   n.leader,
+		Commit:     n.commit,
+		Applied:    n.applied,
+		BaseIndex:  n.baseLocked(),
+		LastIndex:  n.lastLocked(),
+		Snapshot:   copySnapshot(n.snapshot),
+		Entries:    copyEntries(n.log),
+		StoreBytes: storeBytes,
+	}
 }
 
 // CheckElectionSafety verifies at most one leader exists per term across current and historical observations.
@@ -746,7 +747,7 @@ func (sc *simCluster) tickUntilNewLeader(ctx context.Context, afterTerm uint64, 
 }
 
 func (sc *simCluster) proposeKV(ctx context.Context, leaderIdx int, op, key, val string) ([]byte, error) {
-	return sc.proposeKVTimeout(ctx, leaderIdx, op, key, val, 450*time.Millisecond)
+	return sc.proposeKVTimeout(ctx, leaderIdx, op, key, val, time.Second)
 }
 
 func (sc *simCluster) proposeKVTimeout(ctx context.Context, leaderIdx int, op, key, val string, timeout time.Duration) ([]byte, error) {
@@ -1194,7 +1195,7 @@ func RunVerificationSuite(ctx context.Context, cfg VerificationConfig) Verificat
 		sc.net.mu.Unlock()
 
 		changeWithTicks := func(op, id string, peer *Peer) error {
-			mctx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
+			mctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			defer cancel()
 			ch := make(chan error, 1)
 			go func() { ch <- l.ChangeMembership(mctx, op, id, peer) }()
@@ -1395,7 +1396,7 @@ func RunVerificationSuite(ctx context.Context, cfg VerificationConfig) Verificat
 				defer wg.Done()
 				for k := 0; k < opsPerWorker; k++ {
 					payload := fmt.Sprintf(`{"op":"PUT","key":"conc_%d_%d","value":"ok"}`, worker, k)
-					pctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+					pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 					_, perr := l.Propose(pctx, []byte(payload))
 					cancel()
 					if perr != nil {

@@ -71,7 +71,7 @@ func TestPhase6VerificationDeterminismAcrossSeeds(t *testing.T) {
 	a := RunVerificationSuite(ctx, cfg)
 	b := RunVerificationSuite(ctx, cfg)
 	if a.Overall != "PASSED" || b.Overall != "PASSED" {
-		t.Fatalf("expected both runs to pass: a=%s b=%s", a.Overall, b.Overall)
+		t.Fatalf("expected both runs to pass: a=%s checks=%+v b=%s checks=%+v", a.Overall, a.Checks, b.Overall, b.Checks)
 	}
 	if a.Simulation.Seed != b.Simulation.Seed ||
 		a.Simulation.Rounds != b.Simulation.Rounds ||
