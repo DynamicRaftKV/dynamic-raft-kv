@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,11 @@ import (
 
 func setupBenchmarkClusterConsole(t *testing.T, faultsEnabled bool) (http.Handler, map[string]*transport.Faults, map[string]*state.Store) {
 	t.Helper()
+	return setupBenchmarkClusterConsoleWithGate(t, faultsEnabled, nil)
+}
+
+func setupBenchmarkClusterConsoleWithGate(t *testing.T, faultsEnabled bool, onBenchWrite func(context.Context)) (http.Handler, map[string]*transport.Faults, map[string]*state.Store) {
+	t.Helper()
 	dir := t.TempDir()
 	hub := &faultMemHub{faults: map[string]*transport.Faults{}}
 	nodes := map[string]*raft.Node{}
@@ -30,6 +36,9 @@ func setupBenchmarkClusterConsole(t *testing.T, faultsEnabled bool) (http.Handle
 	for i, id := range []string{"n1", "n2", "n3"} {
 		idx := i
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if onBenchWrite != nil && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/kv/bench-") {
+				onBenchWrite(r.Context())
+			}
 			if *handlers[idx] != nil {
 				(*handlers[idx]).ServeHTTP(w, r)
 			}
@@ -198,7 +207,18 @@ func TestPhase7BenchmarkValidationAndComparison(t *testing.T) {
 }
 
 func TestPhase7BenchmarkCancellationHealsFaults(t *testing.T) {
-	console, faults, _ := setupBenchmarkClusterConsole(t, true)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	var once sync.Once
+	console, faults, _ := setupBenchmarkClusterConsoleWithGate(t, true, func(reqCtx context.Context) {
+		once.Do(func() { close(entered) })
+		select {
+		case <-release:
+		case <-reqCtx.Done():
+		case <-time.After(3 * time.Second):
+		}
+	})
 	srv := httptest.NewServer(console)
 	defer srv.Close()
 
@@ -210,8 +230,8 @@ func TestPhase7BenchmarkCancellationHealsFaults(t *testing.T) {
 		resp, err := http.Post(srv.URL+"/demo/api/cluster/benchmark", "application/json", strings.NewReader(`{
 			"scenario": "artificial_latency",
 			"mix": "put_only",
-			"operations": 80,
-			"concurrency": 2,
+			"operations": 40,
+			"concurrency": 1,
 			"delay_ms": 60,
 			"jitter_ms": 10
 		}`))
@@ -223,7 +243,11 @@ func TestPhase7BenchmarkCancellationHealsFaults(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&rep)
 	}()
 
-	time.Sleep(150 * time.Millisecond)
+	select {
+	case <-entered:
+	case <-time.After(4 * time.Second):
+		t.Fatal("benchmark did not dispatch initial KV write before cancel timeout")
+	}
 	cancelResp, err := http.Post(srv.URL+"/demo/api/cluster/benchmark/cancel", "application/json", nil)
 	if err != nil {
 		t.Fatal(err)
