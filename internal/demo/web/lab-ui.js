@@ -1,6 +1,7 @@
 'use strict';
 (function () {
  let capabilities = { local_processes: false };
+ let capabilitiesLoaded = false;
  let lastReport = null;
  let lastBenchReport = null;
  let benchAbortController = null;
@@ -13,8 +14,10 @@
  async function loadCapabilities() {
   try {
    capabilities = await request('cluster/capabilities');
+   capabilitiesLoaded = true;
   } catch (_) {
    capabilities = { local_processes: false };
+   capabilitiesLoaded = false;
   }
   const note = $('fault-capability-note'), tBadge = $('fault-transport-badge');
   const netBtns = ['fault-isolate-btn', 'fault-heal-all', 'fault-apply-net'].map(id => $(id)).filter(Boolean);
@@ -23,7 +26,7 @@
    if (tBadge) { tBadge.textContent = 'Enabled'; tBadge.className = 'status-tag passed'; }
    netBtns.forEach(b => b.disabled = false);
   } else {
-   if (note) note.textContent = 'To enable network experiments, launch the local demo with RAFTKV_DEMO_FAULTS=1.';
+   if (note) note.textContent = 'Network faults are disabled. Start the local demo with -EnableFaults (or RAFTKV_DEMO_FAULTS=1) to enable Partition and Link Shaping.';
    if (tBadge) { tBadge.textContent = 'Disabled'; tBadge.className = 'status-tag draft'; }
    netBtns.forEach(b => b.disabled = true);
   }
@@ -76,6 +79,12 @@
       btn.type = 'button';
       btn.onclick = () => processAction(r.peer.id, act);
       item.append(btn);
+     }
+     if (r.deletable) {
+      const delBtn = clusterText('button', 'Delete node', 'button secondary');
+      delBtn.type = 'button';
+      delBtn.onclick = () => window.deleteLocalNode?.(r.peer.id);
+      item.append(delBtn);
      }
      procBox.append(item);
     }
@@ -584,10 +593,16 @@ function renderVerifyResults(report) {
 
  window.addEventListener('raftkv:clusterupdate', ev => {
   const rows = ev.detail?.rows || [];
-  renderFaultView(rows);
+  if (!capabilitiesLoaded && rows.length > 0) loadCapabilities();
+  if (toolVisible('fault-process-list') || toolVisible('fault-impact-summary')) renderFaultView(rows);
   if (!$('view-performance')?.hidden) refreshPerformance();
  });
+ window.addEventListener('raftkv:presenttool', () => {
+  if (!capabilitiesLoaded) loadCapabilities();
+  if (toolVisible('fault-process-list') || toolVisible('fault-impact-summary')) renderFaultView(clusterRows);
+ });
  window.addEventListener('raftkv:viewchange', ev => {
+  if (!capabilitiesLoaded && ['faults', 'presenter', 'performance', 'verification'].includes(ev.detail?.view)) loadCapabilities();
   if (ev.detail?.view === 'faults') renderFaultView(clusterRows || []);
   if (ev.detail?.view === 'performance') refreshPerformance();
  });

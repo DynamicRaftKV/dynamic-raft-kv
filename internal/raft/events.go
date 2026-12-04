@@ -268,11 +268,8 @@ func (b *EventBus) Close() {
 }
 
 func (b *EventBus) snapshotLocked(sinceID uint64, limit int) (events []Event, gap bool, evictedBefore uint64, stats EventBusStats) {
-	var oldest, newest uint64
-	if b.count > 0 {
-		oldest = b.ring[b.head].ID
-		newest = b.ring[(b.head+b.count-1)%b.capacity].ID
-	}
+	stats = b.statsLocked()
+	oldest := stats.OldestID
 	if sinceID > 0 && oldest > 0 && sinceID+1 < oldest {
 		gap = true
 		evictedBefore = oldest - 1 - sinceID
@@ -287,7 +284,16 @@ func (b *EventBus) snapshotLocked(sinceID uint64, limit int) (events []Event, ga
 	if limit > 0 && len(events) > limit {
 		events = events[len(events)-limit:]
 	}
-	stats = EventBusStats{
+	return events, gap, evictedBefore, stats
+}
+
+func (b *EventBus) statsLocked() EventBusStats {
+	var oldest, newest uint64
+	if b.count > 0 {
+		oldest = b.ring[b.head].ID
+		newest = b.ring[(b.head+b.count-1)%b.capacity].ID
+	}
+	return EventBusStats{
 		Capacity:          b.capacity,
 		Buffered:          b.count,
 		OldestID:          oldest,
@@ -298,7 +304,7 @@ func (b *EventBus) snapshotLocked(sinceID uint64, limit int) (events []Event, ga
 		SubscriberDropped: b.subscriberDropped.Load(),
 		Subscribers:       len(b.subs),
 	}
-	return events, gap, evictedBefore, stats
+
 }
 
 // History returns buffered events with ID > sinceID (bounded to last limit if > 0).
@@ -313,8 +319,7 @@ func (b *EventBus) History(sinceID uint64, limit int) ([]Event, EventBusStats) {
 func (b *EventBus) Stats() EventBusStats {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	_, _, _, stats := b.snapshotLocked(0, 0)
-	return stats
+	return b.statsLocked()
 }
 
 // Subscribe atomically snapshots missed events with ID > lastEventID and

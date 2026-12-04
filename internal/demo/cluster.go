@@ -64,7 +64,7 @@ func ClusterConsole(ctx context.Context, sm state.StateMachine, peers []raft.Pee
 	mux := http.NewServeMux()
 	mux.Handle("/", NewHandler(sm))
 	if manager != nil {
-		manager.routes(mux)
+		manager.routesWithHook(mux, obs.ensureWatchers)
 	}
 	obs.routes(mux)
 	if faults {

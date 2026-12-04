@@ -89,7 +89,12 @@ func serve(ctx context.Context, c config) error {
 			faults = &transport.Faults{Client: client}
 			outbound = faults
 		}
-		node, err = raft.NewNode(raft.Config{ID: c.id, Peers: peers, Storage: disk, StateMachine: state.NewStore(), Transport: outbound, SnapshotEntries: c.snapshotEntries, Joining: c.joining, Logger: slog.New(slog.NewJSONHandler(os.Stderr, nil)), Events: bus})
+		nodeConfig := raft.Config{ID: c.id, Peers: peers, Storage: disk, StateMachine: state.NewStore(), Transport: outbound, SnapshotEntries: c.snapshotEntries, Joining: c.joining, Logger: slog.New(slog.NewJSONHandler(os.Stderr, nil)), Events: bus}
+		if os.Getenv("RAFTKV_PRESENTATION_ELECTION") == "slow" {
+			nodeConfig.TickInterval = 100 * time.Millisecond
+			nodeConfig.ElectionMinTicks, nodeConfig.ElectionMaxTicks = 100, 200
+		}
+		node, err = raft.NewNode(nodeConfig)
 		if err != nil {
 			return err
 		}

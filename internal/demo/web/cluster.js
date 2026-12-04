@@ -4,7 +4,7 @@ window.lastClusterTraceId = '';
 const clusterLeader = () => summarizeCluster(clusterRows).leader;
 function clusterText(tag, text, className = '') { const e = document.createElement(tag); e.textContent = text; e.className = className; return e; }
 function anyClusterViewVisible() {
- return ['view-cluster', 'view-faults', 'view-performance', 'view-verification', 'view-observability', 'view-storage'].some(id => !$(id)?.hidden);
+ return ['view-presenter', 'view-cluster', 'view-faults', 'view-performance', 'view-verification', 'view-observability', 'view-storage'].some(id => !$(id)?.hidden);
 }
 
 async function refreshCluster() {
@@ -44,7 +44,20 @@ async function refreshCluster() {
    if (f) { dl.append(clusterText('dt', 'Fault'), clusterText('dd', `${f.action}${f.peer ? '->' + f.peer : ''} (${Math.max(1, Math.ceil((f.remaining_ms || 0) / 1000))}s)`)); }
    if (row.diagnostics) { const d = row.diagnostics; for (const [k, v] of [['Pending requests', d.pending], ['Uncommitted entries', d.UncommittedEntries], ['Snapshot index', d.SnapshotIndex]]) dl.append(clusterText('dt', k), clusterText('dd', String(v))); }
    card.append(dl, clusterText('p', p.http_address, 'address'), clusterText('p', 'gRPC ' + p.grpc_address, 'address'));
-   if (row.managed) { const controls = clusterText('div', '', 'demo-test-actions'); for (const action of ['crash', 'restart']) { const b = clusterText('button', action === 'crash' ? 'Crash process' : 'Restart process', 'button secondary'); b.onclick = () => processAction(p.id, action); controls.append(b); } card.append(controls); }
+   if (row.managed) {
+    const controls = clusterText('div', '', 'demo-test-actions');
+    for (const action of ['crash', 'restart']) {
+     const b = clusterText('button', action === 'crash' ? 'Crash process' : 'Restart process', 'button secondary');
+     b.onclick = () => processAction(p.id, action);
+     controls.append(b);
+    }
+    if (row.deletable) {
+     const delBtn = clusterText('button', 'Delete node', 'button secondary');
+     delBtn.onclick = () => window.deleteLocalNode?.(p.id);
+     controls.append(delBtn);
+    }
+    card.append(controls);
+   }
    const metrics = document.createElement('a'); metrics.href = p.http_address + '/metrics'; metrics.target = '_blank'; metrics.rel = 'noopener'; metrics.textContent = 'View metrics ↗'; metrics.className = 'address'; card.append(metrics);
    $('cluster-nodes').append(card);
   }
@@ -64,8 +77,16 @@ async function refreshCluster() {
 
 function updateMembershipReadiness() {
  const el = $('membership-readiness');
- if (!el) return;
+ const delBtn = $('delete-node');
  const memberId = $('cluster-member')?.value;
+ const row = clusterRows.find(r => r.peer.id === memberId);
+ if (delBtn) {
+  delBtn.disabled = !row?.deletable || (typeof demonstrationBusy !== 'undefined' && demonstrationBusy);
+  delBtn.title = row?.deletable
+   ? 'Remove from membership (if needed), stop process, and delete local WAL data'
+   : 'Only dynamically created console nodes (local-*) can be deleted from disk';
+ }
+ if (!el) return;
  const info = membershipHint(clusterRows, memberId);
  el.textContent = memberId ? info.text : '';
 }
@@ -77,7 +98,7 @@ async function safeMembershipTransition(action, member, options = {}) {
  if (manageBusy) {
   if (clusterBusy || (typeof demonstrationBusy !== 'undefined' && demonstrationBusy)) return null;
   clusterBusy = true;
-  document.querySelectorAll('#view-cluster form button').forEach(b => b.disabled = true);
+  document.querySelectorAll('#cluster-kv button,#cluster-membership button').forEach(b => b.disabled = true);
  }
  $('cluster-result-label').textContent = `Running transition · ${action}`;
  $('inspect-last-trace').hidden = true;
@@ -93,6 +114,10 @@ async function safeMembershipTransition(action, member, options = {}) {
   if (!resp.ok) throw new Error(data.error || 'Membership transition failed');
   $('cluster-result').textContent = JSON.stringify(data, null, 2);
   $('cluster-result-label').textContent = `Transition complete · ${action} · ${member}`;
+  if(action==='join' && manageBusy){
+   if($('manual-auto-promote').checked)window.scheduleLearnerPromotion(member);
+   else window.dispatchEvent(new CustomEvent('raftkv:learnerfocus',{detail:{id:member,phase:'Admitted'}}));
+  }
   if (manageBusy) toast(`Membership ${action} completed (${member}).`);
   return data;
  } catch (e) {
@@ -104,7 +129,7 @@ async function safeMembershipTransition(action, member, options = {}) {
  } finally {
   if (manageBusy) {
    clusterBusy = false;
-   document.querySelectorAll('#view-cluster form button').forEach(b => b.disabled = false);
+   document.querySelectorAll('#cluster-kv button,#cluster-membership button').forEach(b => b.disabled = false);
    await refreshCluster();
   }
  }
@@ -114,7 +139,7 @@ window.safeMembershipTransition = safeMembershipTransition;
 async function clusterCommand(command) {
  if (clusterBusy || (typeof demonstrationBusy !== 'undefined' && demonstrationBusy)) return;
  const leader = clusterLeader(); if (!leader) { toast('No reachable leader. Refresh status and wait for election.', true); return; }
- clusterBusy = true; document.querySelectorAll('#view-cluster form button').forEach(b => b.disabled = true);
+ clusterBusy = true; document.querySelectorAll('#cluster-kv button,#cluster-membership button').forEach(b => b.disabled = true);
  $('cluster-result-label').textContent = 'Waiting for quorum';
  $('inspect-last-trace').hidden = true;
  const isKV = ['PUT', 'GET', 'DELETE'].includes(command.operation);
@@ -139,7 +164,7 @@ async function clusterCommand(command) {
    window.lastClusterTraceId = clientReqId;
    window.liveJourney?.finish(clientReqId, false, e.message);
   }
- } finally { clusterBusy = false; document.querySelectorAll('#view-cluster form button').forEach(b => b.disabled = false); await refreshCluster(); if (isKV) setTimeout(() => { if (!clusterBusy && anyClusterViewVisible()) refreshCluster(); }, 260); }
+ } finally { clusterBusy = false; document.querySelectorAll('#cluster-kv button,#cluster-membership button').forEach(b => b.disabled = false); await refreshCluster(); if (isKV) setTimeout(() => { if (!clusterBusy && anyClusterViewVisible()) refreshCluster(); }, 260); }
 }
 
 $('inspect-last-trace')?.addEventListener('click', () => {

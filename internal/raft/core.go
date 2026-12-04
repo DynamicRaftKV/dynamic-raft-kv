@@ -346,7 +346,7 @@ func (n *Node) voter(id string) bool { p, ok := n.peers[id]; return ok && !p.Lea
 func (n *Node) Status() NodeStatus {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return NodeStatus{ID: n.c.ID, Role: n.role, Term: n.hard.Term, LeaderID: n.leader, LeaderHTTPAddress: n.peers[n.leader].HTTPAddress, CommitIndex: n.commit, LastApplied: n.applied, Peers: append([]Peer(nil), n.members.Current...), OutgoingVoters: append([]Peer(nil), n.members.Outgoing...), ConfigurationIndex: n.configIndex, MembershipPending: n.configIndex > n.applied || len(n.members.Outgoing) > 0}
+	return NodeStatus{ElectionMinMs: (time.Duration(n.c.ElectionMinTicks) * n.c.TickInterval).Milliseconds(), ElectionMaxMs: (time.Duration(n.c.ElectionMaxTicks) * n.c.TickInterval).Milliseconds(), ID: n.c.ID, Role: n.role, Term: n.hard.Term, LeaderID: n.leader, LeaderHTTPAddress: n.peers[n.leader].HTTPAddress, CommitIndex: n.commit, LastApplied: n.applied, Peers: append([]Peer(nil), n.members.Current...), OutgoingVoters: append([]Peer(nil), n.members.Outgoing...), ConfigurationIndex: n.configIndex, MembershipPending: n.configIndex > n.applied || len(n.members.Outgoing) > 0}
 }
 func (n *Node) IsLeader() bool {
 	n.mu.Lock()

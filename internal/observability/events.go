@@ -481,6 +481,12 @@ func ServeSSE(w http.ResponseWriter, r *http.Request, bus *raft.EventBus, filter
 
 	replay, gap, evictedBefore, sub := bus.Subscribe(sinceID, 512)
 	defer sub.Cancel()
+	// A new dashboard displays a bounded recent feed. Reconnects still replay
+	// every retained event after the explicit cursor.
+	const dashboardHistory = 400
+	if rawSince == "" && r.URL.Query().Get("initial") == "recent" && len(replay) > dashboardHistory {
+		replay = replay[len(replay)-dashboardHistory:]
+	}
 
 	flush := func() error {
 		err := rc.Flush()

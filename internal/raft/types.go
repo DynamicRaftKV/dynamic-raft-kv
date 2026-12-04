@@ -19,6 +19,8 @@ type Peer struct {
 }
 
 type NodeStatus struct {
+	ElectionMinMs      int64  `json:"election_min_ms"`
+	ElectionMaxMs      int64  `json:"election_max_ms"`
 	OutgoingVoters     []Peer `json:"outgoing_voters,omitempty"`
 	ConfigurationIndex uint64 `json:"configuration_index"`
 	MembershipPending  bool   `json:"membership_pending"`

@@ -257,7 +257,7 @@ test('formatVerificationReportMarkdown includes Phase 6 backend simulation secti
 });
 
 test('formatBenchmarkReportMarkdown formats runs cleanly when backend markdown omitted', () => {
- const { formatBenchmarkReportMarkdown } = require('./web/cluster-model.js');
+ const { canDeleteLocalNode, formatBenchmarkReportMarkdown } = require('./web/cluster-model.js');
  const md = formatBenchmarkReportMarkdown({
   scenario: 'compare_all',
   mix: 'put_get',
@@ -270,4 +270,41 @@ test('formatBenchmarkReportMarkdown formats runs cleanly when backend markdown o
  });
  assert.match(md, /\| Healthy cluster \| 120\.5 \| 100\.0% \| 0 \/ 0 \| 4\.1 \/ 8\.2 \/ 9\.5 \|/);
  assert.match(md, /\| Partitioned follower \| SKIPPED \| — \| — \| faults off \|/);
+});
+
+test('canDeleteLocalNode enforces deletable flag, membership removal order, and quorum safety', () => {
+ const { canDeleteLocalNode } = require('./web/cluster-model.js');
+ const basePeers = [{ id: '1', learner: false }, { id: '2', learner: false }, { id: '3', learner: false }];
+ const n1 = { peer: { id: '1' }, status: { id: '1', role: 'leader', term: 2, peers: basePeers }, deletable: false };
+ const n2 = { peer: { id: '2' }, status: { id: '2', role: 'follower', term: 2, peers: basePeers }, deletable: false };
+ const n3 = { peer: { id: '3' }, status: { id: '3', role: 'follower', term: 2, peers: basePeers }, deletable: false };
+ const local = { peer: { id: 'local-a1' }, status: { id: 'local-a1', role: 'follower', term: 2, peers: basePeers }, deletable: true };
+
+ // Seed node cannot be deleted.
+ assert.equal(canDeleteLocalNode([n1, n2, n3], '2').allowed, false);
+
+ // Unadmitted local-* node deletes directly without membership removal.
+ const direct = canDeleteLocalNode([n1, n2, n3, local], 'local-a1');
+ assert.equal(direct.allowed, true);
+ assert.equal(direct.needsMembershipRemove, false);
+
+ // Admitted local learner requires safe membership removal first.
+ const peersWithLearner = [...basePeers, { id: 'local-a1', learner: true }];
+ const l1 = { ...n1, status: { ...n1.status, peers: peersWithLearner } };
+ const learnerRes = canDeleteLocalNode([l1, n2, n3, local], 'local-a1');
+ assert.equal(learnerRes.allowed, true);
+ assert.equal(learnerRes.needsMembershipRemove, true);
+
+ // Admitted local voter blocked if remaining voters would lack quorum.
+ const peersWithVoter = [...basePeers, { id: 'local-a1', learner: false }];
+ const lv1 = { ...n1, status: { ...n1.status, peers: peersWithVoter } };
+ const n2Down = { peer: { id: '2' } };
+ const n3Down = { peer: { id: '3' } };
+ const blocked = canDeleteLocalNode([lv1, n2Down, n3Down, local], 'local-a1');
+ assert.equal(blocked.allowed, false);
+ assert.equal(blocked.needsMembershipRemove, true);
+
+ // No confirmed leader blocks deleting an active member until leader recovers.
+ const noLeader = canDeleteLocalNode([{ peer: { id: '2' }, status: { role: 'follower', term: 2, peers: peersWithVoter } }, local], 'local-a1');
+ assert.equal(noLeader.allowed, false);
 });

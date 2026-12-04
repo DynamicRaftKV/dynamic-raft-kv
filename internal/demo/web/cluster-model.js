@@ -429,6 +429,50 @@ function formatBenchmarkReportMarkdown(report) {
   return lines.join('\n');
 }
 
+function canDeleteLocalNode(rows, memberId) {
+  const row = (rows || []).find(r => r?.peer?.id === memberId);
+  if (!row || !row.deletable) {
+    return {
+      allowed: false,
+      needsMembershipRemove: false,
+      reason: 'Only dynamically created console nodes (local-*) can be deleted from disk.'
+    };
+  }
+  const leader = summarizeCluster(rows || []).leader;
+  if (!leader?.status) {
+    const listedAsMember = (rows || []).some(r => r?.status?.peers?.some(p => p.id === memberId));
+    if (listedAsMember) {
+      return {
+        allowed: false,
+        needsMembershipRemove: true,
+        reason: `Wait for an elected leader before deleting active cluster member ${memberId}.`
+      };
+    }
+    return {
+      allowed: true,
+      needsMembershipRemove: false,
+      reason: `${memberId} is not an active cluster member; its process and local WAL data will be deleted.`
+    };
+  }
+  const inCluster = (leader.status.peers || []).some(p => p.id === memberId);
+  if (!inCluster) {
+    return {
+      allowed: true,
+      needsMembershipRemove: false,
+      reason: `${memberId} is outside active membership; its process and local WAL data will be deleted.`
+    };
+  }
+  const hint = membershipHint(rows, memberId);
+  if (!hint.canRemove) {
+    return { allowed: false, needsMembershipRemove: true, reason: hint.text };
+  }
+  return {
+    allowed: true,
+    needsMembershipRemove: true,
+    reason: `${memberId} will first be safely removed from Raft membership (retiring its ID), then stopped and deleted from disk.`
+  };
+}
+
 if (typeof module !== 'undefined') {
   module.exports = {
     activeFault,
@@ -436,6 +480,7 @@ if (typeof module !== 'undefined') {
     summarizeCluster,
     readyToPromote,
     membershipHint,
+    canDeleteLocalNode,
     checkElectionSafety,
     checkLogMatching,
     computePercentiles,

@@ -217,6 +217,19 @@
   }
  }
 
+ // Observation waits are outside protocol deadlines. Raft continues normally.
+ async function observe(message) {
+  if ($('guided-pace').value !== 'slow') return;
+  const seconds=Math.min(60,Math.max(1,Number($('guided-dwell').value)||8));
+  const deadline=performance.now()+1000*seconds;
+  while(performance.now()<deadline && $('guided-pace').value==='slow'){
+   if(state.stopRequested)throw Error('Demonstration stopped by user');
+   const text=message+' · '+Math.ceil((deadline-performance.now())/1000)+' s';
+   $('guided-demo-status').textContent=text;
+   $('guided-demo-dock-text').textContent=text;
+   await pause(150);
+  }
+ }
  async function executeStep(stepIndex) {
   const step = STEPS[stepIndex];
   const res = state.results[stepIndex];
@@ -229,10 +242,11 @@
 
   try {
    let out = { status: 'PASS', evidence: '' };
+   await observe(step.title+' — '+step.desc);
 
    if (step.id === 1) {
     await safeRecoverCluster();
-    const leader = await waitFor(() => clusterLeader(), 'leader election');
+    const leader = await waitFor(() => clusterLeader(), 'leader election', 45000);
     const summary = summarizeCluster(clusterRows || []);
     if (summary.quorumLost) throw new Error('Quorum not healthy: ' + summary.message);
     out.evidence = `Leader ${leader.peer.id} active at term ${leader.status.term}; ${summary.available}/${summary.required} voters communicating.`;
@@ -244,6 +258,7 @@
     const val = `raft-replicated-${Math.random().toString(36).slice(2, 7)}`;
     state.cleanup.tempKeys.add(key);
     await safeCmd(leader.peer.id, 'PUT', key, val);
+    await observe('PUT acknowledged. Inspect the commit and applied indices before GET.');
     const got = await safeCmd(leader.peer.id, 'GET', key);
     if (!got.data.found || got.data.value !== val) throw new Error('GET readback mismatch');
     await safeCmd(leader.peer.id, 'DELETE', key);
@@ -266,6 +281,7 @@
     window.liveJourney?.start(reqId, 'PUT', key);
     const putRes = await safeCmd(leader.peer.id, 'PUT', key, 'traced-rpc', reqId);
     window.liveJourney?.finish(reqId, true, putRes);
+    await observe('PUT acknowledged. Follow the stages before opening the waterfall.');
     await pause(200);
     showView('observability');
     await window.selectTraceById?.(reqId);
@@ -287,7 +303,11 @@
      }, 'stable membership');
      const peer = await request('cluster/process', { action: 'create' });
      state.cleanup.createdTempNode = peer.id;
-     const trRes = await request('cluster/membership/transition', { action: 'admit_and_promote', member: peer.id, timeout_ms: 25000 });
+     if ($('guided-pace').value==='slow') {
+      await safeMembershipTransition('join',peer.id,{manageBusy:false});
+      await observe(peer.id+' is admitted as a learner. Inspect its applied index before promotion.');
+     }
+     const trRes = await safeMembershipTransition('admit_and_promote',peer.id,{manageBusy:false,timeoutMs:25000});
      const stages = Array.isArray(trRes.stages) ? trRes.stages.map(s => s.step).join(' -> ') : 'admit -> sync -> promote';
      await refreshCluster();
      out.evidence = `Created managed node ${peer.id} (${peer.http_address}), admitted as learner, caught up, and promoted via joint consensus (${stages}).`;
@@ -309,7 +329,8 @@
      const newLeader = await waitFor(() => {
       const l = clusterLeader();
       return l && l.peer.id !== crashedId && l.status.term > oldTerm ? l : null;
-     }, 'new leader election', 18000);
+     }, 'new leader election', Math.max(18000, 2*(oldLeader.status.election_max_ms || 0)+5000));
+     await observe('Majority elected '+newLeader.peer.id+' in term '+newLeader.status.term+'. The former leader is offline.');
      await request('cluster/process', { action: 'restart', id: crashedId });
      state.cleanup.stoppedNodes.delete(crashedId);
      await waitFor(() => {
@@ -325,11 +346,11 @@
      // External non-managed leader: force leader outage via partition to prove re-election, plus managed crash/restart if available.
      const outId = oldLeader.peer.id;
      state.cleanup.faultsInjected = true;
-     await request('cluster/faults', { action: 'partition', node: outId, ttl_seconds: 15 });
+     await request('cluster/faults', { action: 'partition', node: outId, ttl_seconds: Math.max(15, Math.ceil(3*(oldLeader.status.election_max_ms || 0)/1000)) });
      const newLeader = await waitFor(() => {
       const l = clusterLeader();
       return l && l.peer.id !== outId && l.status.term > oldTerm ? l : null;
-     }, 'failover election during leader outage', 18000);
+     }, 'failover election during leader outage', Math.max(18000, 2*(oldLeader.status.election_max_ms || 0)+5000));
      await request('cluster/faults', { action: 'heal' });
      state.cleanup.faultsInjected = false;
      await waitFor(() => {
@@ -365,11 +386,11 @@
      const oldId = oldLeader.peer.id;
      const oldTerm = oldLeader.status.term;
      state.cleanup.faultsInjected = true;
-     await request('cluster/faults', { action: 'partition', node: oldId, ttl_seconds: 20 });
+     await request('cluster/faults', { action: 'partition', node: oldId, ttl_seconds: Math.max(20, Math.ceil(3*(oldLeader.status.election_max_ms || 0)/1000)) });
      const newLeader = await waitFor(() => {
       const l = clusterLeader();
       return l && l.peer.id !== oldId && l.status.term > oldTerm ? l : null;
-     }, 'majority failover during partition', 15000);
+     }, 'majority failover during partition', Math.max(15000, 2*(oldLeader.status.election_max_ms || 0)+5000));
 
      // Verify minority node rejects writes safely while majority commits cleanly.
      const minResp = await fetch('/demo/api/cluster/command', {
@@ -493,6 +514,11 @@
   }
  }
 
+ let hold = false;
+ $('guided-hold').onclick = () => {
+  hold = !hold;
+  $('guided-hold').textContent = hold ? 'Resume sequence' : 'Pause after step';
+ };
  async function runAllDemo() {
   if (state.running) return;
   if (state.nextIdx >= STEPS.length) {
@@ -504,15 +530,23 @@
   if (!state.evidence.startedAt) state.evidence.startedAt = nowIso();
   renderDemoUI();
   try {
+   $('guided-hold').disabled=false;
    while (state.nextIdx < STEPS.length && !state.stopRequested) {
+    while(hold && !state.stopRequested) {
+     $('guided-demo-status').textContent='Paused before step '+(state.nextIdx+1);
+     await pause(150);
+    }
+    if(state.stopRequested)break;
     await executeStep(state.nextIdx);
     state.nextIdx++;
+    await observe(state.results[state.nextIdx-1].evidence);
    }
-   toast('Phase 8 Guided Demonstration completed cleanly.');
+   if (!state.stopRequested) toast('Phase 8 Guided Demonstration completed cleanly.');
    showView('cluster');
   } catch (err) {
    toast(`Guided demo stopped at step ${state.nextIdx + 1}: ${err.message}`, true);
   } finally {
+   hold=false;$('guided-hold').disabled=true;$('guided-hold').textContent='Pause after step';
    await safeRecoverCluster();
    state.running = false;
    state.stopRequested = false;

@@ -27,7 +27,11 @@ func NewHandler(sm state.StateMachine) http.Handler {
 	s := &server{sm: sm}
 	mux := http.NewServeMux()
 	web, _ := fs.Sub(assets, "web")
-	mux.Handle("GET /demo/", http.StripPrefix("/demo/", http.FileServer(http.FS(web))))
+	fileServer := http.StripPrefix("/demo/", http.FileServer(http.FS(web)))
+	mux.HandleFunc("GET /demo/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		fileServer.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("GET /demo/api/state", s.view)
 	mux.HandleFunc("POST /demo/api/command", s.apply)
 	mux.HandleFunc("GET /demo/api/snapshot", s.snapshot)

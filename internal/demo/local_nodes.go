@@ -285,6 +285,32 @@ func (m *LocalNodes) Create() (raft.Peer, error) {
 	err = m.startLocked(p)
 	return p, err
 }
+
+// CanDelete reports whether id identifies a dynamically created console node
+// whose process and local directory may be deleted safely. Seed and configured
+// cluster nodes are never deletable from disk.
+func (m *LocalNodes) CanDelete(id string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.records {
+		if r.Peer.ID == id {
+			return m.canDeleteLocked(id)
+		}
+	}
+	return false
+}
+
+func (m *LocalNodes) canDeleteLocked(id string) bool {
+	if !strings.HasPrefix(id, "local-") || m.seedIDs[id] {
+		return false
+	}
+	_, isConfigured := m.configured[id]
+	return !isConfigured
+}
+
 func (m *LocalNodes) Action(id, action string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -318,6 +344,34 @@ func (m *LocalNodes) Action(id, action string) error {
 					return err
 				}
 				return m.startLocked(r.Peer)
+			case "delete":
+				if !m.canDeleteLocked(id) {
+					return fmt.Errorf("only console-created local-* nodes can be deleted; seed and configured nodes are retained")
+				}
+				if c := m.children[id]; c != nil {
+					select {
+					case <-c.done:
+					default:
+						if err := c.cmd.Process.Kill(); err != nil {
+							return err
+						}
+						<-c.done
+					}
+					delete(m.children, id)
+				}
+				m.records = append(m.records[:i], m.records[i+1:]...)
+				if err := m.saveLocked(); err != nil {
+					return err
+				}
+				if m.root != "" {
+					if err := os.RemoveAll(filepath.Join(m.root, id)); err != nil && !os.IsNotExist(err) {
+						return err
+					}
+					if err := os.Remove(filepath.Join(m.root, id+".log")); err != nil && !os.IsNotExist(err) {
+						return err
+					}
+				}
+				return nil
 			default:
 				return fmt.Errorf("unknown process action")
 			}
@@ -348,6 +402,10 @@ func (m *LocalNodes) Close() {
 }
 
 func (m *LocalNodes) routes(mux *http.ServeMux) {
+	m.routesWithHook(mux, nil)
+}
+
+func (m *LocalNodes) routesWithHook(mux *http.ServeMux, onChange func()) {
 	mux.HandleFunc("POST /demo/api/cluster/process", func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.Host)
 		if err != nil || (host != "127.0.0.1" && host != "localhost") {
@@ -374,6 +432,9 @@ func (m *LocalNodes) routes(mux *http.ServeMux) {
 				fail(w, 409, err)
 				return
 			}
+			if onChange != nil {
+				onChange()
+			}
 			data, _ := json.Marshal(p)
 			reply(w, 201, data)
 			return
@@ -381,6 +442,9 @@ func (m *LocalNodes) routes(mux *http.ServeMux) {
 		if err := m.Action(in.ID, in.Action); err != nil {
 			fail(w, 409, err)
 			return
+		}
+		if onChange != nil {
+			onChange()
 		}
 		reply(w, 200, []byte(`{"ok":true}`))
 	})

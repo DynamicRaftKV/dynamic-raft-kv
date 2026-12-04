@@ -353,3 +353,30 @@ func TestTraceStoreSortsAsyncStagesChronologicallyAndCausally(t *testing.T) {
 		t.Fatalf("expected aggregated replication_sent with 2 attempts before EndRequest, got count=%d attempts=%d stages=%+v", repSentCount, attempts, retryTrace[0].Stages)
 	}
 }
+
+func TestDashboardInitialReplayAndResume(t *testing.T) {
+	bus := raft.NewEventBus(512)
+	defer bus.Close()
+	for i := 0; i < 450; i++ {
+		bus.Emit(raft.Event{Type: "heartbeat_sent"})
+	}
+	if err := bus.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, cursor string
+		want         int
+	}{{"first visit", "", 400}, {"reconnect", "10", 440}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel() // Replay is written before the live loop checks cancellation.
+			req := httptest.NewRequest("GET", "/events?initial=recent", nil).WithContext(ctx)
+			req.Header.Set("Last-Event-ID", tc.cursor)
+			response := httptest.NewRecorder()
+			ServeSSE(response, req, bus, nil, time.Second)
+			if got := strings.Count(response.Body.String(), "event: raft_event"); got != tc.want {
+				t.Fatalf("received %d replay frames, want %d", got, tc.want)
+			}
+		})
+	}
+}

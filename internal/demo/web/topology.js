@@ -145,7 +145,6 @@
   } else if (msg.kind === 'error') {
    msgCounts.err++;
   }
-  renderCounters();
  }
 
  function spawnPacketForEvent(ev) {
@@ -153,6 +152,7 @@
   const msg = classifyMessageEvent(ev);
   if (!msg) return;
   countEvent(msg);
+  if (!topologyVisible() || Date.now() - Date.parse(ev.timestamp) > 1500) return;
 
   const showHb = $('topo-show-heartbeats') ? $('topo-show-heartbeats').checked : true;
   if (msg.kind === 'heartbeat' && !showHb) return;
@@ -445,7 +445,7 @@
  }
 
  function renderInspector(rows) {
-  if (!selectedInspectId && rows.length > 0) {
+  if ((!selectedInspectId || !rows.some(r => r.peer.id === selectedInspectId)) && rows.length > 0) {
    selectedInspectId = summarizeCluster(rows).leader?.peer?.id || rows[0].peer.id;
   }
   const row = rows.find(r => r.peer.id === selectedInspectId);
@@ -512,6 +512,12 @@
    promoteBtn.onclick = () => window.safeMembershipTransition?.('promote', row.peer.id);
    actions.append(promoteBtn);
   }
+  if (row.deletable) {
+   const deleteBtn = clusterText('button', 'Delete node', 'button secondary');
+   deleteBtn.type = 'button';
+   deleteBtn.onclick = () => window.deleteLocalNode?.(row.peer.id);
+   actions.append(deleteBtn);
+  }
 
   const metricsLink = document.createElement('a');
   metricsLink.href = row.peer.http_address + '/metrics';
@@ -567,22 +573,38 @@
  $('topo-show-heartbeats')?.addEventListener('change', () => renderTopology(clusterRows));
 
  let pendingTopoRedraw = null;
+ function topologyVisible() { return !document.hidden && toolVisible('cluster-topology-svg'); }
  function scheduleTopologyRedraw() {
   if (pendingTopoRedraw) return;
   pendingTopoRedraw = setTimeout(() => {
    pendingTopoRedraw = null;
+   if (!topologyVisible()) return;
+   renderCounters();
    renderTopology(clusterRows);
   }, 250);
  }
 
  window.addEventListener('raftkv:clusterupdate', ev => {
   const rows = ev.detail?.rows || [];
+  if (toolVisible('replication-bars')) renderReplicationBars(rows);
+  if (!topologyVisible()) return;
+  renderCounters();
   renderTopology(rows);
   renderInspector(rows);
-  renderReplicationBars(rows);
  });
  window.addEventListener('raftkv:eventsupdate', ev => {
   if (ev.detail?.event) spawnPacketForEvent(ev.detail.event);
-  scheduleTopologyRedraw();
+  if (topologyVisible()) scheduleTopologyRedraw();
  });
+ function showTopology() {
+  if (!topologyVisible()) return;
+  scheduleTopologyRedraw();
+  renderInspector(clusterRows);
+ }
+ window.addEventListener('raftkv:presenttool', () => {
+  showTopology();
+  if (toolVisible('replication-bars')) renderReplicationBars(clusterRows);
+ });
+ window.addEventListener('raftkv:viewchange', showTopology);
+ document.addEventListener('visibilitychange', showTopology);
 })();
